@@ -958,8 +958,8 @@ fn leftover_notice(path: &Path, pid: u32, kind: &LeftoverKind) -> String {
                 format!("rm {shown}")
             };
             format!(
-                "found {shown} ({size}), a temporary file of brygge process {pid}; if no brygge is \
-                 running, remove it with: {rm}"
+                "found {shown} ({size} bytes), a temporary file of brygge process {pid}; if no \
+                 brygge is running, remove it with: {rm}"
             )
         }
         LeftoverKind::Dir => {

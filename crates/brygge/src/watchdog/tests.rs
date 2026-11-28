@@ -826,7 +826,7 @@ fn guard_disabled_is_a_no_op_on_every_method() {
 fn leftover_notice_names_a_file_with_its_size_and_the_platform_remove_command() {
     let path = Path::new("/out/.a.ir.brygge-tmp-4242");
     let msg = leftover_notice(path, 4242, &LeftoverKind::File { size: 17 });
-    assert!(msg.starts_with("found /out/.a.ir.brygge-tmp-4242 (17), a temporary file of brygge process 4242; if no brygge is running, remove it with: "));
+    assert!(msg.starts_with("found /out/.a.ir.brygge-tmp-4242 (17 bytes), a temporary file of brygge process 4242; if no brygge is running, remove it with: "));
     if cfg!(windows) {
         assert!(msg.ends_with("del /out/.a.ir.brygge-tmp-4242"), "{msg}");
     } else {

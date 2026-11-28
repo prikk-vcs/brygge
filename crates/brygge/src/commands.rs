@@ -3396,20 +3396,31 @@ fn run_encode_git_with_check(
                 .write(true)
                 .create_new(true)
                 .open(&candidate)
-                .and_then(|mut f| f.write_all(report_text.as_bytes()).map(|()| f))
             {
-                Ok(_) => {
-                    // D-3 (W1): the report's own temporary sibling — a *file*, under the exact same
+                Ok(mut f) => {
+                    // review 211 R-3: registered right after `create_new`, before the write — the same
+                    // ordering `atomic_write` uses for its own temp artifact, so a kill between creation
+                    // and the write landing is caught too, not only one after both have succeeded. The
+                    // report's own temporary sibling is a *file*, under the exact same
                     // `<name>.partial-<pid>-<n>` scheme `partial` itself uses for a directory; told
                     // apart from it only by the kind registered here, never by the name.
                     guard.register(&candidate);
+                    if let Err(e) = f.write_all(report_text.as_bytes()) {
+                        let _ = std::fs::remove_file(&candidate);
+                        guard.release(&candidate);
+                        cleanup_partial(guard, &partial);
+                        output::stderr(&format!(
+                            "cannot write a temporary report beside {}: {e}",
+                            report_path.display()
+                        ));
+                        return exit::FAILURE;
+                    }
                     p = Some(candidate);
                     break;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => {
                     cleanup_partial(guard, &partial);
-                    let _ = std::fs::remove_file(&candidate);
                     output::stderr(&format!(
                         "cannot write a temporary report beside {}: {e}",
                         report_path.display()

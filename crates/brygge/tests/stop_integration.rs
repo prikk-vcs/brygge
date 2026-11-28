@@ -1134,8 +1134,8 @@ fn a_planted_leftover_from_another_pid_is_named_and_left_in_place() {
     // their own expected text).
     let humanized = leftover.display().to_string().replace('\\', "\\\\");
     let expected_prefix = format!(
-        "found {humanized} ({}), a temporary file of brygge process {other_pid}; if no brygge is \
-         running, remove it with: ",
+        "found {humanized} ({} bytes), a temporary file of brygge process {other_pid}; if no brygge \
+         is running, remove it with: ",
         "leftover content".len()
     );
     assert!(
