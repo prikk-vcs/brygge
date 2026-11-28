@@ -260,18 +260,46 @@ struct RunningDecode {
     out: PathBuf,
 }
 
+/// Review 214 (batch W1's carried fix, into batch P's first commit): the real cause of the
+/// intermittent `ExecutableFileBusy` seen spawning a freshly `copy_binary_into`-made copy is not
+/// writeback. `std::fs::copy` holds a write descriptor to the copy open while it writes it; if another
+/// test thread forks a child process at that exact moment, the child inherits that same write
+/// descriptor (`CLOEXEC` closes a descriptor on `exec`, never on `fork`) until its own `exec` runs and
+/// closes it. Any `exec` of a file some process still holds open for writing fails with
+/// `ETXTBSY`/`ExecutableFileBusy` in the meantime — a known race for any parallel test that writes an
+/// executable and then runs it; the CPU cap (`tools/contained.sh`) only widens the window it can land
+/// in, it is not the cause. Retried here, never by serializing the tests, since the race is inherent
+/// to copying-then-executing under any concurrent run, on any machine.
+fn spawn_retrying_text_busy(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+    const MAX_ATTEMPTS: u32 = 20;
+    const RETRY_DELAY: Duration = Duration::from_millis(50);
+    let mut last_err = None;
+    for _ in 0..MAX_ATTEMPTS {
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                last_err = Some(e);
+                thread::sleep(RETRY_DELAY);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.expect("MAX_ATTEMPTS > 0, so the loop ran at least once"))
+}
+
 fn start_decode(bin_path: impl AsRef<Path>, dump: &Path, dir: &Path) -> RunningDecode {
     let out = dir.join("a.ir");
-    let mut child = Command::new(bin_path.as_ref())
-        .args(["decode", "svn"])
-        .arg(dump)
-        .arg("--out")
-        .arg(&out)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn brygge decode");
+    let mut child = spawn_retrying_text_busy(
+        Command::new(bin_path.as_ref())
+            .args(["decode", "svn"])
+            .arg(dump)
+            .arg("--out")
+            .arg(&out)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+    )
+    .expect("spawn brygge decode");
     let pid = child.id();
     let mut stderr = child.stderr.take().expect("piped stderr");
     let (tx, rx) = mpsc::channel();
