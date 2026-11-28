@@ -96,8 +96,16 @@ unchanged.
   (D-7). They can leave a temporary path.
 - **What the next run does:** the next `decode`, `encode git` or `transform` that writes into the same directory
   looks for brygge's own temporary forms there (D-3), and names each one on stderr:
-  `found <path> (<size>), a temporary file of brygge process <pid>; if no brygge is running, remove it with: rm <path>`
-  (`del` on Windows).
+  - for a file: `found <path> (<n> bytes), a temporary file of brygge process <pid>; if no brygge is running, it is
+    safe to remove`;
+  - for a directory: `found <path>, a temporary directory of brygge process <pid>; if no brygge is running, it is safe
+    to remove`.
+- **No command is suggested** (owner, 2026-11-29, review 211):
+  - an unquoted path in a pasteable `rm` deletes the wrong files when the name holds a space;
+  - the name's free text could inject a command;
+  - no quoting is safe in every shell (`fish`, `cmd` and PowerShell each differ).
+
+  The path is shown through `display::human`, as everywhere else.
 - **The wording claims no more than brygge knows.** `std` cannot tell portably, without `unsafe`, whether another
   process is alive, so brygge never says "abandoned".
 - **It never deletes such a path:** brygge did not make it in this run.
