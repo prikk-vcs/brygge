@@ -947,32 +947,26 @@ pub fn scan_for_leftovers(dir: &Path, own_pid: u32) {
 /// The pure half of [`scan_for_leftovers`]'s one message: given a path, the pid it carries, and whether
 /// it is a file (with its size) or a directory, render the exact D-4 line. `path` is rendered through
 /// [`display::human`], the same neutralization every other path gets before it reaches a terminal.
+///
+/// Review 211 R-1 (the owner's decision, 2026-11-29, option (a)): suggests no command at all. `<name>` in
+/// `.<name>.brygge-tmp-<pid>` is free text anyone who can write into a shared output directory controls —
+/// a hostile name such as `.x;rm -rf ~;.brygge-tmp-123` would otherwise have brygge itself print a shell
+/// command built from it, and no quoting is safe across every shell (POSIX quotes are altered by `fish`;
+/// `cmd` expands `%VAR%` even inside double quotes; PowerShell has its own rules again). Naming the path
+/// and saying it is safe to remove needs no quoting at all, and is the same one form on every system —
+/// `cfg!(windows)` no longer appears in this function.
 fn leftover_notice(path: &Path, pid: u32, kind: &LeftoverKind) -> String {
     let raw = path.display().to_string();
     let shown = display::human(&raw);
     match kind {
-        LeftoverKind::File { size } => {
-            let rm = if cfg!(windows) {
-                format!("del {shown}")
-            } else {
-                format!("rm {shown}")
-            };
-            format!(
-                "found {shown} ({size} bytes), a temporary file of brygge process {pid}; if no \
-                 brygge is running, remove it with: {rm}"
-            )
-        }
-        LeftoverKind::Dir => {
-            let rm = if cfg!(windows) {
-                format!("rmdir /s {shown}")
-            } else {
-                format!("rm -r {shown}")
-            };
-            format!(
-                "found {shown}, a temporary directory of brygge process {pid}; if no brygge is \
-                 running, remove it with: {rm}"
-            )
-        }
+        LeftoverKind::File { size } => format!(
+            "found {shown} ({size} bytes), a temporary file of brygge process {pid}; if no brygge \
+             is running, it is safe to remove"
+        ),
+        LeftoverKind::Dir => format!(
+            "found {shown}, a temporary directory of brygge process {pid}; if no brygge is \
+             running, it is safe to remove"
+        ),
     }
 }
 

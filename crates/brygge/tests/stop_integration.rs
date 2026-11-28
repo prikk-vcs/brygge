@@ -1133,20 +1133,17 @@ fn a_planted_leftover_from_another_pid_is_named_and_left_in_place() {
     // on Windows that means every path separator (the same transform the decode cases above apply to
     // their own expected text).
     let humanized = leftover.display().to_string().replace('\\', "\\\\");
-    let expected_prefix = format!(
+    // Review 211 R-1 (owner's decision, option (a)): D-4 suggests no command at all, so this is one
+    // exact string, the same on every system.
+    let expected = format!(
         "found {humanized} ({} bytes), a temporary file of brygge process {other_pid}; if no brygge \
-         is running, remove it with: ",
+         is running, it is safe to remove",
         "leftover content".len()
     );
     assert!(
-        stderr.contains(&expected_prefix),
+        stderr.contains(&expected),
         "D-4's exact notice must appear: {stderr}"
     );
-    if cfg!(windows) {
-        assert!(stderr.contains(&format!("del {humanized}")), "{stderr}");
-    } else {
-        assert!(stderr.contains(&format!("rm {humanized}")), "{stderr}");
-    }
     // D-4 never deletes: the planted leftover is still exactly where it was.
     assert!(leftover.exists());
     assert_eq!(std::fs::read(&leftover).unwrap(), b"leftover content");

@@ -823,33 +823,57 @@ fn guard_disabled_is_a_no_op_on_every_method() {
 // ---- D-4: the leftover scan's pure message (handoff §1/§2) ---------------------------------------------
 
 #[test]
-fn leftover_notice_names_a_file_with_its_size_and_the_platform_remove_command() {
+fn leftover_notice_names_a_file_with_its_size_and_suggests_no_command() {
     let path = Path::new("/out/.a.ir.brygge-tmp-4242");
     let msg = leftover_notice(path, 4242, &LeftoverKind::File { size: 17 });
-    assert!(msg.starts_with("found /out/.a.ir.brygge-tmp-4242 (17 bytes), a temporary file of brygge process 4242; if no brygge is running, remove it with: "));
-    if cfg!(windows) {
-        assert!(msg.ends_with("del /out/.a.ir.brygge-tmp-4242"), "{msg}");
-    } else {
-        assert!(msg.ends_with("rm /out/.a.ir.brygge-tmp-4242"), "{msg}");
-    }
+    assert_eq!(
+        msg,
+        "found /out/.a.ir.brygge-tmp-4242 (17 bytes), a temporary file of brygge process 4242; if \
+         no brygge is running, it is safe to remove"
+    );
 }
 
 #[test]
-fn leftover_notice_names_a_directory_with_no_size_and_the_recursive_remove_command() {
+fn leftover_notice_names_a_directory_with_no_size_and_suggests_no_command() {
     let path = Path::new("/out/x.partial-4242-0");
     let msg = leftover_notice(path, 4242, &LeftoverKind::Dir);
-    assert!(
-        !msg.starts_with("found /out/x.partial-4242-0 ("),
-        "a directory must carry no size: {msg}"
-    );
-    assert!(msg.starts_with(
+    assert_eq!(
+        msg,
         "found /out/x.partial-4242-0, a temporary directory of brygge process 4242; if no brygge \
-         is running, remove it with: "
-    ));
-    if cfg!(windows) {
-        assert!(msg.ends_with("rmdir /s /out/x.partial-4242-0"), "{msg}");
-    } else {
-        assert!(msg.ends_with("rm -r /out/x.partial-4242-0"), "{msg}");
+         is running, it is safe to remove"
+    );
+}
+
+// Review 211 R-1 (owner's decision, option (a), 2026-11-29): `<name>` in `.<name>.brygge-tmp-<pid>` is
+// free text anyone who can write into a shared output directory controls. Before this decision, D-4
+// would have printed a shell command built from that name verbatim — a hostile name such as
+// `.x;rm -rf ~;.brygge-tmp-<pid>` would have put an injected command into brygge's own advice. These
+// prove the fix holds for exactly that shape of name, and for one with a space, which breaks naive
+// unquoted command-building a different way. The hostile text itself still appears, verbatim (through
+// `display::human`) — that is correct, since it is only *named*, never built into a command any more:
+// the test instead proves no "remove it with: ..." command ever follows it, on any name.
+#[test]
+fn leftover_notice_holds_no_command_for_a_hostile_name() {
+    let pid = 4242;
+    for raw in [
+        format!("/out/.x;rm -rf ~;.brygge-tmp-{pid}"),
+        format!("/out/.a name with spaces.brygge-tmp-{pid}"),
+    ] {
+        let path = Path::new(&raw);
+        let msg = leftover_notice(path, pid, &LeftoverKind::File { size: 1 });
+        let shown = display::human(&raw);
+        assert!(
+            msg.contains(shown.as_ref()),
+            "the name must still be shown, through display::human: {msg}"
+        );
+        assert!(
+            !msg.contains("remove it with"),
+            "the notice must never suggest a command, whatever the name contains: {msg}"
+        );
+        assert!(
+            msg.ends_with("it is safe to remove"),
+            "the notice must end with the no-command wording: {msg}"
+        );
     }
 }
 

@@ -56,8 +56,10 @@ and brygge prints one line to say so: `interrupted: removed <path>; nothing was 
 is ever left where the final artifact or repository was meant to go. The next time you run a writing
 command in the same directory, it first checks for any of its own temporary names left by another brygge
 process (one that was itself killed outright, including its helper) and names what it finds on stderr —
-purely as information, with the exact command to remove it yourself; brygge never deletes it for you. See
-[Machine-readable output](reference/machine-output.md) §4 for the exact exit status a stop leaves behind.
+purely as information, saying it is safe to remove once you have confirmed no brygge is still running;
+brygge never deletes it for you, and never suggests a command to do so either, since the name itself is
+not something brygge controls. See [Machine-readable output](reference/machine-output.md) §4 for the exact
+exit status a stop leaves behind.
 
 ## Where to go next
 
