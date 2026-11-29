@@ -15,6 +15,7 @@ use brygge_ir::model::{
     AtomId, Content, DropRecord, Flag, FlagKind, Identity, ImportProvenance, Ir, LossBoundary,
     LossClass, MetadataClaims, PathOp, RefKind, RefRecord, SourceIdentity, SourceKind, Text, Time,
 };
+use brygge_ir::progress::{Phase, Sink};
 use brygge_ir::status::{Derivation, DerivationKind, EpistemicStatus};
 
 use crate::branches;
@@ -46,6 +47,36 @@ pub fn decode_with_storage(
     opts: &Options,
     storage: &Storage,
 ) -> Result<Ir, Error> {
+    decode_with(source, opts, storage, None)
+}
+
+/// [`decode_with_storage`], additionally reporting progress to `sink` as the two main loops run (RFC
+/// 022 D-5a): one [`brygge_ir::progress::Tick`] per unit in each — `Phase::Files` for the per-file
+/// reconstruction pass (against `files.len()`, a bare `Vec::len()`, the cheapest total of any decoder —
+/// review 098 Q1), then `Phase::Changesets` for the main-line atom-building pass (against
+/// `changesets.len()`, fixed before it starts by `cluster::reconstruct`). [`decode`] and
+/// [`decode_with_storage`] call the very same private body with no sink at all, so a caller with no
+/// progress sink takes exactly today's compiled path.
+///
+/// # Errors
+/// As [`decode_with_storage`].
+pub fn decode_with_progress(
+    source: &Source,
+    opts: &Options,
+    storage: &Storage,
+    sink: Sink,
+) -> Result<Ir, Error> {
+    decode_with(source, opts, storage, Some(sink))
+}
+
+/// [`decode_with_storage`]/[`decode_with_progress`]'s shared body (RFC 022 D-5a: today's two public
+/// functions call this with `progress: None`, the same compiled path as before this split existed).
+fn decode_with(
+    source: &Source,
+    opts: &Options,
+    storage: &Storage,
+    progress: Option<Sink>,
+) -> Result<Ir, Error> {
     let root = source.resolve()?;
     let files = scan::scan(root)?;
 
@@ -68,6 +99,9 @@ pub fn decode_with_storage(
         },
     };
     let mut builder = IrBuilder::with_storage(provenance, storage).map_err(Error::Ir)?;
+    if let Some(sink) = progress {
+        builder.set_progress(sink);
+    }
 
     // With `--reconstruct-refs`, the named branches are imported (RFC 013 D-3, §6): find them by symbol name,
     // and decide which are imported, on which parent line, and in what order. Without it, the main line only,
@@ -124,6 +158,9 @@ pub fn decode_with_storage(
     // A `cvs import`'s skipped branch point, per file, with the vendor revision that stands in for it.
     let mut skipped_points: HashMap<usize, (RevNum, RevNum)> = HashMap::new();
     let has_expand = files.iter().any(|f| f.rcs.expand.is_some());
+    // RFC 022 D-5a: `files.len()` is a bare `Vec::len()`, fixed by `scan::scan` before this pass starts —
+    // the cheapest total of any decoder's main loop (review 098 Q1).
+    let files_total = u64::try_from(files.len()).unwrap_or(u64::MAX);
     for (fi, f) in files.iter().enumerate() {
         check_no_later_trunk_after_vendor_branch(f)?;
         let vendor_branch = f.rcs.branch.clone();
@@ -196,6 +233,11 @@ pub fn decode_with_storage(
                 stats.count_excluded(f, num, opts.reconstruct_refs);
             }
         }
+        builder.progress(
+            Phase::Files,
+            u64::try_from(fi + 1).unwrap_or(u64::MAX),
+            Some(files_total),
+        );
     }
 
     let changesets = cluster::reconstruct(filerevs, opts.window_secs);
@@ -259,6 +301,8 @@ pub fn decode_with_storage(
         .get(&branches::LineRef::Main)
         .unwrap_or(&no_snapshots);
 
+    // RFC 022 D-5a: `changesets.len()` is fixed by `cluster::reconstruct` above, before this pass starts.
+    let changesets_total = u64::try_from(changesets.len()).unwrap_or(u64::MAX);
     for (k, cs) in changesets.iter().enumerate() {
         let ops = ops_for(&cs.revs, &mut tree)?;
         let atom_id = builder
@@ -289,6 +333,11 @@ pub fn decode_with_storage(
         if cs.confidence < opts.confidence_floor {
             low_confidence += 1;
         }
+        builder.progress(
+            Phase::Changesets,
+            u64::try_from(k + 1).unwrap_or(u64::MAX),
+            Some(changesets_total),
+        );
     }
     line_atoms.insert(branches::LineRef::Main, main_atoms);
     line_snapshots.insert(branches::LineRef::Main, main_snapshots);
@@ -389,10 +438,16 @@ pub fn decode_with_storage(
         }
     }
 
+    // RFC 022 D-5a: `set_loss` carries the static drops plus `ref_stats`'s two records, which are decided
+    // only once `add_refs` has run (after both main loops and the branch-building loop, needing the
+    // complete `rev_to_atom`/`imported_branches` state). `stats` (`BranchStats`) is different: every
+    // field its `records()` reads is fully decided by the end of the first main loop above (the per-file
+    // pass) with no dependency on anything after it, so its records go through `add_drop` instead, right
+    // below — never through this `set_loss` call, which would otherwise duplicate them. Calling
+    // `add_drop` after `set_loss` keeps this safe regardless of which was chronologically decided first:
+    // `IrBuilder::finish`'s canonical sort of the drop list is a pure function of each record's own
+    // content, never of insertion order (review 098 Q2).
     let mut boundary = loss.into_boundary();
-    boundary
-        .dropped
-        .extend(stats.records(opts.reconstruct_refs));
     if ref_stats.branch_symbols_not_reconstructed > 0 {
         boundary.dropped.push(DropRecord {
             class: LossClass::Other,
@@ -432,6 +487,9 @@ pub fn decode_with_storage(
         });
     }
     builder.set_loss(boundary);
+    for record in stats.records(opts.reconstruct_refs) {
+        builder.add_drop(record);
+    }
 
     if approximate > 0 {
         builder.add_flag(Flag {
