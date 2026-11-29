@@ -3941,7 +3941,24 @@ pub fn run_transform(
         return exit::FAILURE;
     };
 
-    match brygge_ir::transform::check(&input, &output_decoded, name) {
+    // RFC 022 D-5a, F-3: the one terminal check for this phase, made once, right before it starts —
+    // `transform::check`'s own total (`input.ir.atoms.len()`) is already known, no extra work (review
+    // 098 Q3).
+    let is_terminal = std::io::stderr().is_terminal();
+    let mut check_progress =
+        is_terminal.then(|| crate::progress::plain_sink("check: checking atom ", " atoms"));
+    let check_result = match &mut check_progress {
+        Some(sink) => {
+            let mut cb = |done: u64, total: u64| sink(done, Some(total));
+            brygge_ir::transform::check_with_progress(&input, &output_decoded, name, Some(&mut cb))
+        }
+        None => brygge_ir::transform::check_with_progress(&input, &output_decoded, name, None),
+    };
+    // D-5a §6: cleared before any stderr output below, whichever branch produces it.
+    if is_terminal {
+        crate::progress::clear_progress_line();
+    }
+    match check_result {
         Ok(summary) => {
             let final_exit = fidelity_exit_class(&output_decoded.ir);
             // Drop the output's own `Decoded` (and the open handle its content store holds on `tmp`,
