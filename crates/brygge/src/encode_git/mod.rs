@@ -442,10 +442,18 @@ fn fold_altered(summary: &mut Summary, altered: &Altered) {
 /// `store_order` (RFC 018 D-2) — never all buffered at once. Atoms are assumed to already be in
 /// canonical order (parents before children, guaranteed by `verify`, which the CLI always runs first);
 /// encoding does not re-sort them.
+///
+/// `on_progress` (RFC 022 D-5a, F-3), when given, is called once per atom written, as `(done, total)`
+/// with `total == ir.atoms.len()` (already known, no extra work — review 098 Q3). A plain callback, not
+/// a [`brygge_ir::progress::Sink`]: this module is isolated to `brygge_ir` and `std` alone
+/// (`tools/check-ir-isolation.sh`), and this phase is not decoder-driven anyway (nothing to drop or
+/// flag) — the CLI (`commands.rs`, outside this module) builds the actual throttling/formatting closure
+/// around `crate::progress`'s helpers and hands it in here, already built, never built in here.
 pub(crate) fn write_stream<W: Write>(
     ir: &Ir,
     digest: &[u8; 32],
     out: &mut W,
+    mut on_progress: Option<&mut dyn FnMut(u64, u64)>,
 ) -> std::io::Result<Summary> {
     let mut next_mark: u64 = 1;
     let mut blob_marks: BTreeMap<BlobId, u64> = BTreeMap::new();
@@ -484,6 +492,8 @@ pub(crate) fn write_stream<W: Write>(
         writeln!(out)?;
     }
 
+    let total_atoms = ir.atoms.len() as u64;
+    let mut atoms_written: u64 = 0;
     for atom in &ir.atoms {
         let mut supplied = Supplied::default();
         let mut altered = Altered::default();
@@ -645,6 +655,10 @@ pub(crate) fn write_stream<W: Write>(
             }
         }
         summary.commits += 1;
+        atoms_written += 1;
+        if let Some(cb) = &mut on_progress {
+            cb(atoms_written, total_atoms);
+        }
     }
 
     if !ir.atoms.is_empty() {

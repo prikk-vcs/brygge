@@ -305,7 +305,7 @@ fn write_stream_writes_a_submodule_as_a_gitlink_m_line() {
     let ir = builder.finish().unwrap();
 
     let mut out = Vec::new();
-    write_stream(&ir, &[0u8; 32], &mut out).unwrap();
+    write_stream(&ir, &[0u8; 32], &mut out, None).unwrap();
     let text = String::from_utf8(out).unwrap();
     // The gitlink form: an object id written directly, never a `:mark` (this commit was never itself
     // written by this stream — it is a pinned reference to one that may not even exist here).
@@ -458,7 +458,7 @@ fn a_commit_carries_encoded_source_id_and_artifact_trailers() {
     assert!(preflight(&ir).is_empty());
 
     let mut out = Vec::new();
-    let summary = write_stream(&ir, &[0x11; 32], &mut out).unwrap();
+    let summary = write_stream(&ir, &[0x11; 32], &mut out, None).unwrap();
     assert_eq!(summary.commits, 1);
     assert_eq!(summary.refs, 1);
     assert_eq!(summary.tags, 0);
@@ -507,7 +507,7 @@ fn an_other_ref_is_written_outside_the_branch_and_tag_namespaces() {
         .unwrap();
     let ir = builder.finish().unwrap();
     let mut out = Vec::new();
-    write_stream(&ir, &[0u8; 32], &mut out).unwrap();
+    write_stream(&ir, &[0u8; 32], &mut out, None).unwrap();
     let text = String::from_utf8(out).unwrap();
     assert!(
         text.contains("reset refs/brygge/other/closed-heads"),
@@ -565,13 +565,68 @@ fn an_annotated_tag_carries_encoded_and_artifact_but_not_source_id() {
         .unwrap();
     let ir = builder.finish().unwrap();
     let mut out = Vec::new();
-    let summary = write_stream(&ir, &[0u8; 32], &mut out).unwrap();
+    let summary = write_stream(&ir, &[0u8; 32], &mut out, None).unwrap();
     assert_eq!(summary.tags, 1);
     let text = String::from_utf8(out).unwrap();
     let tag_block = text.split("tag v1\n").nth(1).unwrap();
     assert!(tag_block.contains("Brygge-Encoded:"), "{tag_block}");
     assert!(tag_block.contains("Brygge-Artifact:"), "{tag_block}");
     assert!(!tag_block.contains("Brygge-Source-Id:"), "{tag_block}");
+}
+
+// ---- write_stream's on_progress (RFC 022 D-5a, F-3) ---------------------------------------------------
+
+#[test]
+fn write_stream_reports_progress_once_per_atom_in_order() {
+    let mut builder = IrBuilder::new(provenance(SourceKind::Git));
+    for (name, path, content) in [("r1", "a", "aaa"), ("r2", "b", "bbb"), ("r3", "c", "ccc")] {
+        let blob = builder.add_blob(content.as_bytes().to_vec()).unwrap();
+        builder
+            .add_atom(AtomDraft {
+                parents: Vec::new(),
+                ops: vec![brygge_ir::PathOp::Add {
+                    path: path.to_string(),
+                    content: Content::blob(blob, 0o100_644),
+                    status: brygge_ir::EpistemicStatus::Stated,
+                }],
+                copies: Vec::new(),
+                metadata: MetadataClaims::default(),
+                source: source(SourceKind::Git, name.as_bytes()),
+                status: brygge_ir::EpistemicStatus::Stated,
+            })
+            .unwrap();
+    }
+    let ir = builder.finish().unwrap();
+    let mut out = Vec::new();
+    let mut calls: Vec<(u64, u64)> = Vec::new();
+    let mut on_progress = |done: u64, total: u64| calls.push((done, total));
+    let summary = write_stream(&ir, &[0u8; 32], &mut out, Some(&mut on_progress)).unwrap();
+    assert_eq!(summary.commits, 3);
+    assert_eq!(calls, vec![(1, 3), (2, 3), (3, 3)]);
+}
+
+#[test]
+fn write_stream_with_no_progress_sink_still_succeeds() {
+    let mut builder = IrBuilder::new(provenance(SourceKind::Git));
+    let blob = builder.add_blob(b"x\n".to_vec()).unwrap();
+    builder
+        .add_atom(AtomDraft {
+            parents: Vec::new(),
+            ops: vec![brygge_ir::PathOp::Add {
+                path: "f".to_string(),
+                content: Content::blob(blob, 0o100_644),
+                status: brygge_ir::EpistemicStatus::Stated,
+            }],
+            copies: Vec::new(),
+            metadata: MetadataClaims::default(),
+            source: source(SourceKind::Git, b"r1"),
+            status: brygge_ir::EpistemicStatus::Stated,
+        })
+        .unwrap();
+    let ir = builder.finish().unwrap();
+    let mut out = Vec::new();
+    let summary = write_stream(&ir, &[0u8; 32], &mut out, None).unwrap();
+    assert_eq!(summary.commits, 1);
 }
 
 #[test]
@@ -623,7 +678,7 @@ fn a_transformed_atom_over_a_derived_prior_orders_the_transform_trailer_first() 
         .unwrap();
     let ir = builder.finish().unwrap();
     let mut out = Vec::new();
-    write_stream(&ir, &[0u8; 32], &mut out).unwrap();
+    write_stream(&ir, &[0u8; 32], &mut out, None).unwrap();
     let text = String::from_utf8(out).unwrap();
     let transformed_at = text
         .find("Brygge-Transformed: atom 0 redact 1.0.0 (author)")
@@ -674,7 +729,7 @@ fn a_transformed_branch_ref_puts_its_mark_in_the_summary_not_a_trailer() {
         .unwrap();
     let ir = builder.finish().unwrap();
     let mut out = Vec::new();
-    let summary = write_stream(&ir, &[0u8; 32], &mut out).unwrap();
+    let summary = write_stream(&ir, &[0u8; 32], &mut out, None).unwrap();
     assert_eq!(summary.unplaced_ref_transforms.len(), 1);
     assert!(summary.unplaced_ref_transforms[0].contains("renamed"));
     let text = String::from_utf8(out).unwrap();
@@ -726,7 +781,7 @@ fn supplied_and_altered_are_counted_in_the_summary() {
         .unwrap();
     let ir = builder.finish().unwrap();
     let mut out = Vec::new();
-    let summary = write_stream(&ir, &[0u8; 32], &mut out).unwrap();
+    let summary = write_stream(&ir, &[0u8; 32], &mut out, None).unwrap();
     // Review 136 F-1: the identity itself is present (name non-UTF-8, altered); only the email is
     // missing, so the mark is "author-email", never the bare "author" (that would claim the whole
     // identity was invented).

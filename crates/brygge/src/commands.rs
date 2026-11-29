@@ -3216,6 +3216,10 @@ fn run_encode_git_with_check(
     format: Format,
     check: impl Fn(&mut Guard, &Ir, &[u8; 32], &Path, &Path, &GitEnv, &str) -> encode_git::Comparison,
 ) -> i32 {
+    // RFC 022 D-5a, F-3: the one terminal check for this whole function's own progress line — the
+    // import phase below, right before `encode_git::write_stream` — made once, up front, exactly as
+    // `run_decode` does for its own phases.
+    let is_terminal = std::io::stderr().is_terminal();
     if out.symlink_metadata().is_ok() {
         output::stderr(&format!(
             "{} already exists; encode git refuses to overwrite it",
@@ -3364,16 +3368,29 @@ fn run_encode_git_with_check(
             return exit::FAILURE;
         }
     };
+    let mut import_progress =
+        is_terminal.then(|| crate::progress::plain_sink("encode-git: writing atom ", " atoms"));
     let summary = {
         #[allow(clippy::expect_used)]
         let mut stdin = child
             .stdin
             .take()
             .expect("stdin was requested with Stdio::piped()");
-        let write_result = encode_git::write_stream(ir, &decoded.digest, &mut stdin);
+        let write_result = match &mut import_progress {
+            Some(sink) => {
+                let mut cb = |done: u64, total: u64| sink(done, Some(total));
+                encode_git::write_stream(ir, &decoded.digest, &mut stdin, Some(&mut cb))
+            }
+            None => encode_git::write_stream(ir, &decoded.digest, &mut stdin, None),
+        };
         drop(stdin);
         write_result
     };
+    // D-5a §6: cleared before the next stderr output this function can produce, whichever branch below
+    // takes it there.
+    if is_terminal {
+        crate::progress::clear_progress_line();
+    }
     let status = child.wait();
     let summary = match (summary, status) {
         (Ok(summary), Ok(status)) if status.success() => summary,
