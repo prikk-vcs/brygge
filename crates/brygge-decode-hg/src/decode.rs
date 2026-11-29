@@ -18,6 +18,7 @@ use brygge_ir::model::{
     AtomId, Content, CopyRecord, DropRecord, Extra, Identity, ImportProvenance, Ir, LossBoundary,
     LossClass, MetadataClaims, PathOp, RefKind, RefRecord, SourceIdentity, SourceKind, Text, Time,
 };
+use brygge_ir::progress::{Phase, Sink};
 use brygge_ir::status::EpistemicStatus;
 
 use crate::revlog::{NULL_REV, Revlog};
@@ -45,6 +46,35 @@ pub fn decode(path: &Path, opts: &Options) -> Result<Ir, Error> {
 /// As [`decode`], plus [`Error::Ir`] wrapping [`brygge_ir::Error::Io`] if `storage` is
 /// `Storage::Spill` and the spill file could not be created or written.
 pub fn decode_with_storage(path: &Path, opts: &Options, storage: &Storage) -> Result<Ir, Error> {
+    decode_with(path, opts, storage, None)
+}
+
+/// [`decode_with_storage`], additionally reporting progress to `sink` as the main per-changeset loop
+/// runs (RFC 022 D-5a): one [`brygge_ir::progress::Tick`] (`Phase::Revisions`) per **served** changeset
+/// (the published view, D-4 — exactly the revisions this loop actually turns into atoms), against the
+/// exact served count (already known before the loop, from `published::compute`). [`decode`] and
+/// [`decode_with_storage`] call the very same private body with no sink at all, so a caller with no
+/// progress sink takes exactly today's compiled path.
+///
+/// # Errors
+/// As [`decode_with_storage`].
+pub fn decode_with_progress(
+    path: &Path,
+    opts: &Options,
+    storage: &Storage,
+    sink: Sink,
+) -> Result<Ir, Error> {
+    decode_with(path, opts, storage, Some(sink))
+}
+
+/// [`decode_with_storage`]/[`decode_with_progress`]'s shared body (RFC 022 D-5a: today's two public
+/// functions call this with `progress: None`, the same compiled path as before this split existed).
+fn decode_with(
+    path: &Path,
+    opts: &Options,
+    storage: &Storage,
+    progress: Option<Sink>,
+) -> Result<Ir, Error> {
     let (root, store) = locate(path)?;
     let encoding = check_requirements(&root, &store)?;
 
@@ -99,9 +129,12 @@ pub fn decode_with_storage(path: &Path, opts: &Options, storage: &Storage) -> Re
         },
     };
     let mut builder = IrBuilder::with_storage(provenance, storage).map_err(Error::Ir)?;
+    if let Some(sink) = progress {
+        builder.set_progress(sink);
+    }
 
     let Some(view) = view else {
-        builder.set_loss(loss_boundary(&store, 0, 0, 0, 0, 0, 0));
+        builder.set_loss(loss_boundary(&store, 0, 0, 0));
         return builder.finish().map_err(Error::Ir);
     };
 
@@ -126,6 +159,12 @@ pub fn decode_with_storage(path: &Path, opts: &Options, storage: &Storage) -> Re
     let mut copy_on_existing_path = 0usize;
     let mut unrepresentable_offsets = 0usize;
 
+    // RFC 022 D-5a: the served count is exact and already known (the published view just computed,
+    // D-4) — this loop's own total, `Phase::Revisions`, counting only the served changesets it actually
+    // turns into atoms (an unserved revision below is skipped before anything else runs for it).
+    let served_total =
+        u64::try_from(view.served.iter().filter(|&&s| s).count()).unwrap_or(u64::MAX);
+    let mut served_done: u64 = 0;
     for crev in 0..changelog.len() {
         if !view.served.get(crev).copied().unwrap_or(false) {
             continue;
@@ -238,6 +277,8 @@ pub fn decode_with_storage(path: &Path, opts: &Options, storage: &Storage) -> Re
             status: EpistemicStatus::Stated,
         })?;
         node_to_atom.insert(entry.node, atom_id);
+        served_done += 1;
+        builder.progress(Phase::Revisions, served_done, Some(served_total));
     }
 
     let unresolved_bookmarks = add_refs(
@@ -248,15 +289,27 @@ pub fn decode_with_storage(path: &Path, opts: &Options, storage: &Storage) -> Re
         &node_to_atom,
         &mut builder,
     )?;
+    // RFC 022 D-5a: `set_loss` first, carrying only what is known before the main loop (the published
+    // view's two exclusions) or only after it (`unresolved_bookmarks`, from `add_refs` just above, which
+    // needs the complete `node_to_atom` map the main loop built). `unresolved_copies`,
+    // `copy_on_existing_path`, and `unrepresentable_offsets` are this decoder's own running counts,
+    // decided entirely within the main per-changeset loop above with no dependency on `add_refs` at all,
+    // so they go through `add_drop` instead, right below — never through this `set_loss` call, which
+    // would otherwise duplicate them. Calling `add_drop` after `set_loss` keeps this safe regardless of
+    // which was chronologically decided first: `IrBuilder::finish`'s canonical sort of the drop list is a
+    // pure function of each record's own content, never of insertion order (review 098 Q2).
     builder.set_loss(loss_boundary(
         &store,
         view.not_published,
         view.hidden,
+        unresolved_bookmarks,
+    ));
+    push_loop_drops(
+        &mut builder,
         unresolved_copies,
         copy_on_existing_path,
-        unresolved_bookmarks,
         unrepresentable_offsets,
-    ));
+    );
     builder.finish().map_err(Error::Ir)
 }
 
@@ -873,18 +926,16 @@ fn add_refs(
 }
 
 /// The Mercurial loss boundary (RFC 005 D-5), every drop class-stated (`PR-9`), plus the categories the
-/// corrections handoff adds: the published view's two exclusions, unresolvable/uncarried copy sources,
-/// bookmarks naming an unimported changeset, and unrepresentable timezone offsets (each omitted when
-/// zero).
-#[allow(clippy::too_many_arguments)]
+/// corrections handoff adds: the published view's two exclusions, and bookmarks naming an unimported
+/// changeset (each omitted when zero). RFC 022 D-5a: the three drops the main per-changeset loop's own
+/// running counts decide (unresolvable/uncarried copy sources, copy metadata on an existing path, and
+/// unrepresentable timezone offsets) are no longer built here — see [`push_loop_drops`], called
+/// separately through [`IrBuilder::add_drop`].
 fn loss_boundary(
     store: &Path,
     not_published: usize,
     hidden: usize,
-    unresolved_copies: usize,
-    copy_on_existing_path: usize,
     unresolved_bookmarks: usize,
-    unrepresentable_offsets: usize,
 ) -> LossBoundary {
     let mut dropped = vec![
         DropRecord {
@@ -937,28 +988,6 @@ fn loss_boundary(
             step: None,
         });
     }
-    if unresolved_copies > 0 {
-        dropped.push(DropRecord {
-            class: LossClass::Other,
-            what: format!("copy sources not resolvable ({unresolved_copies})"),
-            reason:
-                "the stated copy source could not be placed on an imported changeset; the copy is \
-                     omitted rather than placed on a guess"
-                    .to_string(),
-            step: None,
-        });
-    }
-    if copy_on_existing_path > 0 {
-        dropped.push(DropRecord {
-            class: LossClass::Other,
-            what: format!("copy metadata on an existing path not carried ({copy_on_existing_path})"),
-            reason: "a copy stated on a modify (onto a path that already existed) has no home in the \
-                     IR's copy model, which carries a copy's destination as an Add; the literal Modify \
-                     is carried, the copy relationship is not"
-                .to_string(),
-                step: None,
-        });
-    }
     if unresolved_bookmarks > 0 {
         dropped.push(DropRecord {
             class: LossClass::Other,
@@ -969,18 +998,52 @@ fn loss_boundary(
             step: None,
         });
     }
+    LossBoundary { dropped }
+}
+
+/// The three drop records the main per-changeset loop's own running counts decide (RFC 022 D-5a): each
+/// omitted when its count is zero, exactly as [`loss_boundary`] always omitted it. Split out of
+/// `loss_boundary` so these three can go through [`IrBuilder::add_drop`] instead of the one wholesale
+/// [`IrBuilder::set_loss`] call, with wording byte-for-byte unchanged from before this split.
+fn push_loop_drops(
+    builder: &mut IrBuilder,
+    unresolved_copies: usize,
+    copy_on_existing_path: usize,
+    unrepresentable_offsets: usize,
+) {
+    if unresolved_copies > 0 {
+        builder.add_drop(DropRecord {
+            class: LossClass::Other,
+            what: format!("copy sources not resolvable ({unresolved_copies})"),
+            reason:
+                "the stated copy source could not be placed on an imported changeset; the copy is \
+                     omitted rather than placed on a guess"
+                    .to_string(),
+            step: None,
+        });
+    }
+    if copy_on_existing_path > 0 {
+        builder.add_drop(DropRecord {
+            class: LossClass::Other,
+            what: format!("copy metadata on an existing path not carried ({copy_on_existing_path})"),
+            reason: "a copy stated on a modify (onto a path that already existed) has no home in the \
+                     IR's copy model, which carries a copy's destination as an Add; the literal Modify \
+                     is carried, the copy relationship is not"
+                .to_string(),
+            step: None,
+        });
+    }
     if unrepresentable_offsets > 0 {
-        dropped.push(DropRecord {
+        builder.add_drop(DropRecord {
             class: LossClass::Other,
             what: format!("unrepresentable timezone offsets ({unrepresentable_offsets})"),
             reason: "the stored offset does not divide evenly into minutes, or does not fit the IR's \
                      16-bit minutes-east representation; the time itself is still carried, the offset \
                      is absent"
                 .to_string(),
-                step: None,
+            step: None,
         });
     }
-    LossBoundary { dropped }
 }
 
 #[cfg(test)]
