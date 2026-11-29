@@ -68,5 +68,15 @@ pub fn stderr(s: &str) {
     let _ = writeln!(err, "{s}");
 }
 
+/// Write `s` to stderr **with no trailing newline**, best effort, flushed at once (RFC 022 D-5a): the
+/// one way the progress line (`crate::progress`) rewrites itself in place with `\r`, instead of the
+/// ordinary one-sentence-per-line [`stderr`] every other diagnostic uses. A failed write here is
+/// silently dropped, same as [`stderr`].
+pub fn stderr_raw(s: &str) {
+    let mut err = io::stderr().lock();
+    let _ = err.write_all(s.as_bytes());
+    let _ = err.flush();
+}
+
 #[cfg(test)]
 mod tests;

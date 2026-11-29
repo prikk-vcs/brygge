@@ -502,6 +502,15 @@ fn classify_internal_entry(marker: &std::ffi::OsStr, stdin_is_terminal: bool) ->
 /// print the one sentence if anything was registered at all, and exit `0` — the watchdog's own exit
 /// status is never read by anyone, so there is nothing to report it to. **Contains no [`Command`]: a
 /// watchdog never starts anything.**
+///
+/// RFC 022 D-5a §7: this process's stderr is inherited from brygge's own (`Watchdog::start`), so when a
+/// kill left a progress line's partial text sitting on the current terminal line, this function's own
+/// sentence(s) would otherwise be appended right after it, mid-line. When that stderr is a terminal, the
+/// first sentence this function is about to print is preceded by one bare newline — moving to a fresh
+/// line, never attempting to erase the leftover text above it (this process never had the dying one's
+/// `Printer` state, so it cannot know how wide that line was) — exactly what D-5a §7 asks for: "starts
+/// its sentence on a new line". A second sentence in the same run needs no second newline: every
+/// sentence here already ends with one, via [`output::stderr`].
 fn run_watchdog_loop(pid: u32) -> i32 {
     let own_pid = std::process::id();
     // The parent may already be gone (or stdout otherwise unusable); either way there is nothing
@@ -516,13 +525,23 @@ fn run_watchdog_loop(pid: u32) -> i32 {
         |p: &Path| std::fs::remove_file(p),
         remove_dir_once_stable,
     );
+    let stderr_is_terminal = std::io::stderr().is_terminal();
+    let mut on_a_fresh_line = false;
+    let mut ensure_fresh_line = || {
+        if stderr_is_terminal && !on_a_fresh_line {
+            output::stderr_raw("\n");
+        }
+        on_a_fresh_line = true;
+    };
     // R-2: a skipped `done` is harmless, but a skipped `temp`/`tempdir` leaves a path the watchdog was
     // never told to protect, with no visible sign anything went wrong — so a malformed line is counted
     // and reported, never merely dropped in silence.
     if let Some(notice) = malformed_registrations_notice(malformed) {
+        ensure_fresh_line();
         output::stderr(&notice);
     }
     if !removed.is_empty() || !not_removed.is_empty() {
+        ensure_fresh_line();
         output::stderr(&sentence(&removed, &not_removed));
     }
     exit::CLEAN

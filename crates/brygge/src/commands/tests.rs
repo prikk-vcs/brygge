@@ -3579,7 +3579,13 @@ fn a_missing_source_path_is_source_not_found_for_every_kind() {
     let missing = std::env::temp_dir().join(format!("brygge-cli-missing-{}", std::process::id()));
     let want = format!("source not found: {}", missing.display());
     for kind in ALL_KINDS {
-        match decode_source(kind, &missing, &plain_opts(), &brygge_ir::Storage::Memory) {
+        match decode_source(
+            kind,
+            &missing,
+            &plain_opts(),
+            &brygge_ir::Storage::Memory,
+            None,
+        ) {
             Err((code, msg)) => {
                 assert_eq!(code, exit::FAILURE, "{kind:?}");
                 assert!(msg.contains(&want), "{kind:?}: {msg}");
@@ -3598,6 +3604,7 @@ fn a_url_is_still_a_floor_refusal_not_source_not_found() {
         Path::new("svn://example.org/r"),
         &plain_opts(),
         &brygge_ir::Storage::Memory,
+        None,
     ) {
         Err((code, msg)) => {
             assert_eq!(code, exit::FLOOR_REFUSAL);
@@ -3612,6 +3619,7 @@ fn a_url_is_still_a_floor_refusal_not_source_not_found() {
         Path::new(":pserver:x@example.org:/cvs"),
         &plain_opts(),
         &brygge_ir::Storage::Memory,
+        None,
     ) {
         Err((code, _)) => assert_eq!(code, exit::FLOOR_REFUSAL),
         Ok(_) => panic!("decoded a :pserver: source"),
@@ -3639,6 +3647,7 @@ fn an_svn_fifo_is_neither_a_dumpfile_nor_a_repository_and_does_not_block() {
                 &p,
                 &plain_opts(),
                 &brygge_ir::Storage::Memory,
+                None,
             )
             .map(|_| ()),
         );

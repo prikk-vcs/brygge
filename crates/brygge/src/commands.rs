@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::io::Write as IoWrite;
+use std::io::{IsTerminal, Write as IoWrite};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Subprocess, Stdio};
 
@@ -415,11 +415,18 @@ fn map_transform_finish_err(e: brygge_ir::Error) -> (i32, String) {
 /// invocation itself is panic-guarded (`guard_decoder`, CR-16) for all four sources, since this is the
 /// single path both `decode` and `verify --against-source` use. `storage` (RFC 015 D-3) is never
 /// recorded anywhere in the result; it only chooses where content lives while decoding.
+///
+/// `progress` (RFC 022 D-5a): `None` calls exactly today's `decode_with_storage` for the chosen source —
+/// the same compiled path as before this RFC. `Some(sink)` instead calls that source's
+/// `decode_with_progress`, so its main loop's own [`brygge_ir::progress::Tick`]s reach `sink` — built
+/// once by the caller (`crate::progress::decode_sink`), never here, so the "only when stderr is a
+/// terminal, checked once" rule (D-5a §5) lives in exactly one place.
 fn decode_source(
     kind: SourceKind,
     repo: &Path,
     opts: &SourceOpts,
     storage: &brygge_ir::Storage,
+    progress: Option<brygge_ir::progress::Sink>,
 ) -> Result<Ir, (i32, String)> {
     match kind {
         SourceKind::Cvs => {
@@ -429,7 +436,15 @@ fn decode_source(
                 confidence_floor: opts.cvs_floor,
                 reconstruct_refs: opts.reconstruct_refs,
             };
-            guard_decoder(|| brygge_decode_cvs::decode_with_storage(&src, &cvs, storage))
+            let outcome = match progress {
+                Some(sink) => guard_decoder(|| {
+                    brygge_decode_cvs::decode_with_progress(&src, &cvs, storage, sink)
+                }),
+                None => {
+                    guard_decoder(|| brygge_decode_cvs::decode_with_storage(&src, &cvs, storage))
+                }
+            };
+            outcome
                 .map_err(|fault| (exit::FAILURE, fault))?
                 .map_err(map_cvs_error)
         }
@@ -445,7 +460,15 @@ fn decode_source(
                 layout: opts.layout.clone(),
                 branch_lines: opts.branch_lines,
             };
-            guard_decoder(|| brygge_decode_svn::decode_with_storage(&src, &svn, storage))
+            let outcome = match progress {
+                Some(sink) => guard_decoder(|| {
+                    brygge_decode_svn::decode_with_progress(&src, &svn, storage, sink)
+                }),
+                None => {
+                    guard_decoder(|| brygge_decode_svn::decode_with_storage(&src, &svn, storage))
+                }
+            };
+            outcome
                 .map_err(|fault| (exit::FAILURE, fault))?
                 .map_err(map_svn_error)
         }
@@ -455,14 +478,28 @@ fn decode_source(
                 rename_threshold: 100,
                 carry_extra_namespaces: opts.carry_extra_namespaces.clone(),
             };
-            guard_decoder(|| brygge_decode_git::decode_with_storage(repo, &git, storage))
+            let outcome = match progress {
+                Some(sink) => guard_decoder(|| {
+                    brygge_decode_git::decode_with_progress(repo, &git, storage, sink)
+                }),
+                None => {
+                    guard_decoder(|| brygge_decode_git::decode_with_storage(repo, &git, storage))
+                }
+            };
+            outcome
                 .map_err(|fault| (exit::FAILURE, fault))?
                 .map_err(map_git_error)
         }
         SourceKind::Hg => {
             // Mercurial records its renames, so there is nothing to infer and no inference option.
             let hg = brygge_decode_hg::Options::default();
-            guard_decoder(|| brygge_decode_hg::decode_with_storage(repo, &hg, storage))
+            let outcome = match progress {
+                Some(sink) => guard_decoder(|| {
+                    brygge_decode_hg::decode_with_progress(repo, &hg, storage, sink)
+                }),
+                None => guard_decoder(|| brygge_decode_hg::decode_with_storage(repo, &hg, storage)),
+            };
+            outcome
                 .map_err(|fault| (exit::FAILURE, fault))?
                 .map_err(map_hg_error)
         }
@@ -619,7 +656,13 @@ pub fn run_decode(
     };
 
     let default_cvs = brygge_decode_cvs::Options::default();
-    let ir = match decode_source(
+    // RFC 022 D-5a §5: the terminal check, made exactly once, before decoding starts. Only then is a
+    // sink built at all — a non-terminal stderr (a pipe, a log, machine output) takes exactly today's
+    // path, through `decode_source`'s `progress: None` arm, with no new allocation or branch cost on it
+    // beyond this one `is_terminal()` call.
+    let is_terminal = std::io::stderr().is_terminal();
+    let progress_sink = is_terminal.then(|| crate::progress::decode_sink("decode"));
+    let decode_result = decode_source(
         kind,
         source,
         &SourceOpts {
@@ -632,7 +675,14 @@ pub fn run_decode(
             cvs_floor: default_cvs.confidence_floor,
         },
         &storage,
-    ) {
+        progress_sink,
+    );
+    // D-5a §6: cleared before any other stderr output, and before the final report — whichever of those
+    // comes next, below.
+    if is_terminal {
+        crate::progress::clear_progress_line();
+    }
+    let ir = match decode_result {
         Ok(ir) => ir,
         Err((code, msg)) => {
             output::stderr(&display::human(&msg));
@@ -1748,7 +1798,7 @@ fn run_against_source(ir1: &Ir, repo: &Path, storage: &brygge_ir::Storage) -> Ag
     // RFC 015 D-4: the re-derived `ir2` spills too, as `decode`'s own always-spill does — `ir1 == &ir2`
     // only ever compares blob id sets either way, never bytes, so which backing either side uses can
     // never change the verdict.
-    let ir2 = match decode_source(kind, repo, &opts, storage) {
+    let ir2 = match decode_source(kind, repo, &opts, storage, None) {
         Ok(ir) => ir,
         Err((_, msg)) => {
             return AgainstSourceOutcome::NotChecked(format!("cannot re-decode source: {msg}"));
@@ -2170,7 +2220,7 @@ fn run_against_target(
         cvs_window: 0,
         cvs_floor: 0,
     };
-    let result_ir = match decode_source(SourceKind::Git, repo, &opts, storage) {
+    let result_ir = match decode_source(SourceKind::Git, repo, &opts, storage, None) {
         Ok(ir) => ir,
         Err((_, msg)) => {
             return AgainstTargetOutcome::NotChecked(format!(
@@ -3110,7 +3160,7 @@ fn real_encode_git_check(
         cvs_floor: 0,
     };
     let storage = brygge_ir::Storage::Spill(spill_dir.clone());
-    let result = decode_source(SourceKind::Git, partial, &opts, &storage);
+    let result = decode_source(SourceKind::Git, partial, &opts, &storage, None);
     let _ = std::fs::remove_dir_all(&spill_dir);
     guard.release(&spill_dir);
     let result_ir = match result {

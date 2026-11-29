@@ -1,0 +1,241 @@
+//! The progress line (RFC 022 D-5/D-6, refined D-5a): a single line, rewritten in place on stderr, shown
+//! only when stderr is a terminal (checked once, by each caller, before decoding or its own loop starts
+//! — never here). This module holds what every such line shares: the thousands-grouped number
+//! formatting, the fixed 79-column cap (`std` cannot read a real terminal's width without `unsafe` — RFC
+//! 022 D-5a §6), the `\r`-based rewrite-in-place with no escape codes, and the at-most-10-times-a-second
+//! throttle (D-5a §4).
+//!
+//! [`decode_sink`] builds the one [`brygge_ir::progress::Sink`] `decode`/`verify --against-source` give
+//! to a decoder's `decode_with_progress` (library-driven). The CLI's own phases (writing the artifact,
+//! `encode git`'s import/check, `transform`'s check) would use [`Throttle`]/[`Printer`]/[`render`]
+//! directly, the same formatter and throttle, "without the library" (D-5a §5) — not wired to any of
+//! those phases in this batch (see the batch's own request for why).
+
+use std::time::Instant;
+
+use brygge_ir::progress::{Phase, Tick};
+
+/// RFC 022 D-5a §6: at most this many columns, so the line never wraps. Fixed, not detected: `std`
+/// cannot read the real terminal width without `unsafe`, which this workspace forbids entirely.
+const MAX_COLUMNS: usize = 79;
+
+/// RFC 022 D-5a §4: at most this many lines are actually formatted and written per second: the expensive
+/// part (format + write) is gated behind this, so a decoder's own `IrBuilder::progress` call costs one
+/// dynamic call and a counter the rest of the time.
+const MAX_TICKS_PER_SECOND: u32 = 10;
+
+/// Render `n` with a comma every three digits from the right (`12345` -> `"12,345"`), matching review
+/// 215's own example exactly. `std` has no thousands-grouping formatter of its own (and the project owns
+/// no numeric-formatting dependency for it — `human_format`, already in the tree, is for byte sizes, not
+/// plain counts), so this is a small, direct implementation.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let bytes = digits.as_bytes();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, b) in bytes.iter().enumerate() {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(*b as char);
+    }
+    out
+}
+
+/// Truncate `s` to at most `max_chars` **characters** (not bytes), appending `…` in place of whatever
+/// was cut, so the result is never longer than `max_chars`. `max_chars == 0` gives the empty string, not
+/// a bare `…` (which would itself be one character too many).
+fn truncate_to(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut out: String = s.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
+/// One progress line's content, before it is framed with `\r` for the terminal (RFC 022 D-5a §6):
+/// - `before` is the phase's own label and leading words (e.g. `"decode: "`, `"encode-git: writing atom
+///   "`) — truncated with `…` first if the line would otherwise exceed [`MAX_COLUMNS`] (`before` is "the
+///   phase text" D-5a's truncation rule names: the free-form, source-chosen part, never the numbers);
+/// - `done`/`total` are rendered comma-grouped, `"{done} of {total}"` or bare `{done}` when `total` is
+///   `None` (D-5: "where there is no total, the count alone") — never truncated;
+/// - `after` is any trailing unit word right next to the numbers (e.g. `" commits"`, `" MB"`, or `""`) —
+///   also never truncated, so a number and its own unit always stay together;
+/// - `so_far` is the running `(dropped, flagged)` counts a decoder-driven tick carries (D-6); `None`, or
+///   `Some((0, 0))`, omits the whole `" (so far: …)"` clause — it appears only once something is
+///   actually counted (D-5a §6). The CLi's own phases (not decoder-driven) always pass `None`: they have
+///   no drop/flag counts of their own to show.
+pub fn render(
+    before: &str,
+    done: u64,
+    total: Option<u64>,
+    after: &str,
+    so_far: Option<(u64, u64)>,
+) -> String {
+    let numbers = match total {
+        Some(total) => format!("{} of {}", grouped(done), grouped(total)),
+        None => grouped(done),
+    };
+    let so_far_text = match so_far {
+        Some((dropped, flagged)) if dropped > 0 || flagged > 0 => {
+            format!(
+                " (so far: {} dropped, {} flagged)",
+                grouped(dropped),
+                grouped(flagged)
+            )
+        }
+        _ => String::new(),
+    };
+    let reserved = numbers.chars().count() + after.chars().count() + so_far_text.chars().count();
+    let before_budget = MAX_COLUMNS.saturating_sub(reserved);
+    let before = truncate_to(before, before_budget);
+    format!("{before}{numbers}{after}{so_far_text}")
+}
+
+/// Rewrites one line in place on a terminal, with no escape codes (RFC 022 D-5a §6): `\r`, the new text,
+/// padded with spaces to at least the previous line's printed width (so a shorter new line leaves no
+/// stale characters visible), then `\r` again, so the cursor sits at column 0 for the next rewrite, the
+/// final [`clear`](Self::clear), or whatever other stderr output comes next.
+#[derive(Debug, Default)]
+pub struct Printer {
+    last_width: usize,
+}
+
+impl Printer {
+    /// A printer that has not written anything yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Rewrite the line to read `text`, over any writer (so this is testable against a `Vec<u8>`, with
+    /// no real terminal needed).
+    pub fn write(&mut self, w: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {
+        let width = text.chars().count();
+        write!(w, "\r{text}")?;
+        if width < self.last_width {
+            write!(w, "{}", " ".repeat(self.last_width - width))?;
+        }
+        write!(w, "\r")?;
+        self.last_width = width;
+        Ok(())
+    }
+
+    /// Clear the line (RFC 022 D-5a §6: "before any other stderr output occurs and before the final
+    /// report"): pad over the last printed width with spaces, then `\r`, so nothing of the line remains
+    /// visible. A no-op (writes nothing) if nothing has been printed yet.
+    pub fn clear(&mut self, w: &mut impl std::io::Write) -> std::io::Result<()> {
+        if self.last_width > 0 {
+            write!(w, "\r{}\r", " ".repeat(self.last_width))?;
+            self.last_width = 0;
+        }
+        Ok(())
+    }
+}
+
+/// At most [`MAX_TICKS_PER_SECOND`] of these pass (RFC 022 D-5a §4), over an injected clock (milliseconds
+/// since whatever epoch the caller chooses — the same injected-clock convention `watchdog.rs`'s
+/// `stops_changing` uses for its own throttling), so this is testable with no real `sleep`/
+/// `Instant::now()`. The very first tick is always allowed (there is nothing to throttle against yet),
+/// and the final tick (100%, or an explicit [`force`](Self::force)) should bypass this entirely — a
+/// caller checks that itself, since only it knows when its loop has actually finished.
+#[derive(Debug)]
+pub struct Throttle {
+    interval_ms: u64,
+    last_shown_ms: Option<u64>,
+}
+
+impl Throttle {
+    /// A throttle that allows at most `per_second` calls through (`per_second == 0` is treated as `1`:
+    /// there is no sense in a throttle that allows nothing at all through, ever).
+    #[must_use]
+    pub fn new(per_second: u32) -> Self {
+        Self {
+            interval_ms: 1000 / u64::from(per_second.max(1)),
+            last_shown_ms: None,
+        }
+    }
+
+    /// Whether a tick at `now_ms` should actually be shown: the first call always is; afterward, only
+    /// once at least `interval_ms` has passed since the last one that was.
+    pub fn allow(&mut self, now_ms: u64) -> bool {
+        match self.last_shown_ms {
+            Some(last) if now_ms.saturating_sub(last) < self.interval_ms => false,
+            _ => {
+                self.last_shown_ms = Some(now_ms);
+                true
+            }
+        }
+    }
+}
+
+/// The source's own word for what its loop counts (RFC 022 D-5a: "each decoder states only its own
+/// loop's position, in its source's own word"), rendered as the progress line's trailing unit.
+fn phase_word(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Commits => "commits",
+        Phase::Changesets => "changesets",
+        Phase::Revisions => "revisions",
+        Phase::Files => "files",
+        // RFC 022 D-5a adds no `Phase` variant beyond the four above; `Tick`/`Phase` are
+        // `#[non_exhaustive]` so a future one does not break this build — shown plainly rather than
+        // refused, since this is a progress line, not a place that can fail a decode.
+        _ => "units",
+    }
+}
+
+/// Build the one [`brygge_ir::progress::Sink`] a decoder-driven progress line uses (RFC 022 D-5a §5):
+/// `label` is the command's own word (`"decode"`, `"check"` — `verify --against-source`'s re-decode).
+/// Throttled to [`MAX_TICKS_PER_SECOND`] over the real clock, formatted with [`render`], and written with
+/// [`Printer`] through [`crate::output::stderr_raw`] — the one way this crate ever writes a progress
+/// line. The caller (`commands.rs`) checks `std::io::stderr().is_terminal()` itself, once, before
+/// deciding whether to call this at all; this function does not check it again.
+pub fn decode_sink(label: &'static str) -> brygge_ir::progress::Sink {
+    let start = Instant::now();
+    let mut throttle = Throttle::new(MAX_TICKS_PER_SECOND);
+    let mut printer = Printer::new();
+    Box::new(move |tick: &Tick| {
+        let now_ms =
+            u64::try_from(Instant::now().duration_since(start).as_millis()).unwrap_or(u64::MAX);
+        // The last tick (done == total, when a total is known at all) is always shown, never dropped by
+        // the throttle: a run short enough to finish inside one throttle interval must still show
+        // progress at all, and the line must not freeze one tick short of "done" forever.
+        let is_last = tick.total == Some(tick.done);
+        if !is_last && !throttle.allow(now_ms) {
+            return;
+        }
+        let line = render(
+            &format!("{label}: "),
+            tick.done,
+            tick.total,
+            &format!(" {}", phase_word(tick.phase)),
+            Some((tick.dropped, tick.flagged)),
+        );
+        let mut buf: Vec<u8> = Vec::new();
+        if printer.write(&mut buf, &line).is_ok() {
+            crate::output::stderr_raw(&String::from_utf8_lossy(&buf));
+        }
+    })
+}
+
+/// Clear whatever a [`decode_sink`]-driven line left on the terminal (RFC 022 D-5a §6: "before any other
+/// stderr output occurs and before the final report"). `decode_sink`'s own [`Printer`] is private to its
+/// closure, so the caller cannot reach it directly — instead, this builds a fresh one primed to believe
+/// the **maximum** width any line this module can render could possibly have reached ([`MAX_COLUMNS`])
+/// and calls [`Printer::clear`] on it, which is always safe: clearing more columns than were actually
+/// printed just overwrites terminal cells that were already blank.
+pub fn clear_progress_line() {
+    let mut printer = Printer {
+        last_width: MAX_COLUMNS,
+    };
+    let mut buf: Vec<u8> = Vec::new();
+    if printer.clear(&mut buf).is_ok() {
+        crate::output::stderr_raw(&String::from_utf8_lossy(&buf));
+    }
+}
+
+#[cfg(test)]
+mod tests;
