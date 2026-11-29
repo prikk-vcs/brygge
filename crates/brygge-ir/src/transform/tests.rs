@@ -291,6 +291,36 @@ fn an_honest_no_op_edit_passes_check_as_a_zero_change_step() {
     );
 }
 
+/// RFC 022 D-5a, F-3: `check_with_progress`'s callback sees exactly one `(done, total)` call per
+/// `input.ir.atoms` entry, in order, `total` fixed at `input.ir.atoms.len()` throughout — proven over
+/// `richer_decoded_fixture`'s three atoms, an honest no-op transform (so every rule still holds and
+/// `check_with_progress` reaches `Ok`, walking the whole loop).
+#[test]
+fn check_with_progress_reports_one_call_per_atom_in_order() {
+    let input = richer_decoded_fixture();
+    let edit = Edit::begin(&input, "no-op", "1.0.0", BTreeMap::new());
+    let output_ir = edit.finish().unwrap();
+    let output = from_bytes(&to_bytes(&output_ir)).unwrap();
+    let mut calls: Vec<(u64, u64)> = Vec::new();
+    let mut on_progress = |done: u64, total: u64| calls.push((done, total));
+    let summary = check_with_progress(&input, &output, "no-op", Some(&mut on_progress)).unwrap();
+    assert_eq!(summary.atoms_changed, 0);
+    assert_eq!(calls, vec![(1, 3), (2, 3), (3, 3)]);
+}
+
+/// `check` itself (no progress) must still take exactly today's compiled path: calling it directly, with
+/// nothing to observe, still succeeds — a plain regression guard alongside the callback-observing test
+/// above, so `check`'s own thin-wrapper delegation to `check_with_progress(..., None)` is exercised too.
+#[test]
+fn check_with_no_progress_sink_still_succeeds() {
+    let input = richer_decoded_fixture();
+    let edit = Edit::begin(&input, "no-op", "1.0.0", BTreeMap::new());
+    let output_ir = edit.finish().unwrap();
+    let output = from_bytes(&to_bytes(&output_ir)).unwrap();
+    let summary = check(&input, &output, "no-op").unwrap();
+    assert_eq!(summary.atoms_changed, 0);
+}
+
 /// Review 159 C-2: `Edit::finish` rebuilds through its own `IrBuilder`, so `max_ir_ops` (0.8.1) holds
 /// for a transform exactly as it does for a decoder — proven here with a small injected ceiling
 /// (`decoded_fixture`'s two atoms together add two `PathOp`s, one over a ceiling of one).

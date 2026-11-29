@@ -185,11 +185,28 @@ pub fn duplicate_source_identity(input: &Decoded) -> Option<&SourceIdentity> {
 /// The first [`Violation`] found, in the order the rules are checked below (the chain, then
 /// provenance/flags/earlier drops, then atoms, then — inside each matched atom — its ops, copies and
 /// parents, then refs).
-#[allow(clippy::too_many_lines)]
 pub fn check(
     input: &Decoded,
     output: &Decoded,
     name: &str,
+) -> std::result::Result<StepSummary, Violation> {
+    check_with_progress(input, output, name, None)
+}
+
+/// As [`check`], additionally reporting progress through `on_progress` (RFC 022 D-5a, F-3): called once
+/// per `input.ir.atoms` entry, in order, as `(done, total)` with `total == input.ir.atoms.len()` — review
+/// 098 Q3's cheapest of all the phases, since the total is already known with no extra work. `check`
+/// itself is a thin wrapper calling this with `None`, so today's compiled path (no callback, no
+/// branching cost beyond one `is_none` check per atom) is unchanged (the same discipline `decode`'s own
+/// `decode_with_progress` split uses). Reported once per atom regardless of whether that atom turns out
+/// to be matched or removed — `on_progress` states only "which atom of `input` is being checked now", the
+/// same loop position [`check`]'s own main per-atom pass walks, never a second, narrower count.
+#[allow(clippy::too_many_lines)]
+pub fn check_with_progress(
+    input: &Decoded,
+    output: &Decoded,
+    name: &str,
+    mut on_progress: Option<&mut dyn FnMut(u64, u64)>,
 ) -> std::result::Result<StepSummary, Violation> {
     if let Some(dup) = first_duplicate_source_identity(&input.ir.atoms) {
         return Err(Violation::new(format!(
@@ -389,7 +406,13 @@ pub fn check(
     };
 
     // ---- rule 3 (part 2), 4, 5, R-a: each matched atom -----------------------------------------------
+    let total_atoms = input.ir.atoms.len() as u64;
+    let mut atoms_seen: u64 = 0;
     for in_atom in &input.ir.atoms {
+        atoms_seen += 1;
+        if let Some(cb) = &mut on_progress {
+            cb(atoms_seen, total_atoms);
+        }
         let Some(&out_id) = id_map.get(&in_atom.id) else {
             continue; // removed; already accounted for above.
         };
