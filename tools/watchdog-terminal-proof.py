@@ -21,13 +21,20 @@ What it drives, one pseudo-terminal session per row, each against a freshly buil
        in `ps`, not just its terminal job), then `fg` resumes it to a normal finish;
     3. `kill -9` of the decode process itself (not through the pty — a real external kill, review 200's
        "the lifeline could not do this");
-    4. a normal, uninterrupted finish, confirming the watchdog prints nothing at all.
+    4. a normal, uninterrupted finish, confirming the watchdog prints nothing at all;
+    5. RFC 022 D-5a (batch P, review 215): the progress line actually moves (rewritten in place with
+       `\r`, never scrolled with newlines) and is cleared — no stale text left behind — before the
+       stderr sentence and the stdout report that follow a normal finish;
+    6. RFC 022 D-5a §7: `kill -9` while a progress line is on screen, confirming the watchdog's own
+       "interrupted" sentence starts on its own fresh line, never appended to the leftover progress line
+       the kill left behind.
 
 Each row prints what it observed, verbatim, never only "it worked".
 """
 
 import os
 import pty
+import re
 import selectors
 import signal
 import struct
@@ -77,6 +84,50 @@ def svn_dump_fixture(file_count=20, file_size=4 * 1024 * 1024, seed=b"watchdog-t
         content = os.urandom(file_size)
         header = (
             f"Node-path: trunk/f{i}.bin\nNode-kind: file\nNode-action: add\n"
+            f"Prop-content-length: 10\nText-content-length: {len(content)}\n"
+            f"Content-length: {10 + len(content)}\n\nPROPS-END\n"
+        ).encode()
+        buf += header
+        buf += content
+        buf += b"\n\n"
+    return bytes(buf)
+
+
+def svn_dump_many_revisions_fixture(revision_count=120, file_size=1024 * 1024):
+    """RFC 022 D-5a: unlike `svn_dump_fixture` (one revision, many large files — built so the final
+    *artifact write* takes visible time), this fixture's content is spread across many small revisions,
+    each rewriting one file — so the *decode's own main per-revision loop* takes visible time, long
+    enough for a human (or this script) to actually see the progress line move through several distinct
+    counts before the run finishes."""
+    buf = bytearray()
+    buf += b"SVN-fs-dump-format-version: 2\n\n"
+    buf += b"UUID: 00000000-0000-0000-0000-000000000000\n\n"
+    r0 = svn_props([])
+    buf += f"Revision-number: 0\nProp-content-length: {len(r0)}\nContent-length: {len(r0)}\n\n".encode()
+    buf += r0
+    buf += b"\n"
+    buf += (
+        b"Node-path: trunk\nNode-kind: dir\nNode-action: add\nProp-content-length: 10\n"
+        b"Content-length: 10\n\nPROPS-END\n\n"
+    )
+    for rev in range(1, revision_count + 1):
+        props = svn_props(
+            [
+                ("svn:author", "watchdog-terminal-proof"),
+                ("svn:date", "2024-01-01T00:00:00.000000Z"),
+                ("svn:log", f"revision {rev}"),
+            ]
+        )
+        buf += (
+            f"Revision-number: {rev}\nProp-content-length: {len(props)}"
+            f"\nContent-length: {len(props)}\n\n"
+        ).encode()
+        buf += props
+        buf += b"\n"
+        content = os.urandom(file_size)
+        action = "add" if rev == 1 else "change"
+        header = (
+            f"Node-path: trunk/f.bin\nNode-kind: file\nNode-action: {action}\n"
             f"Prop-content-length: 10\nText-content-length: {len(content)}\n"
             f"Content-length: {10 + len(content)}\n\nPROPS-END\n"
         ).encode()
@@ -316,6 +367,115 @@ def run_scenario_normal(brygge_bin, workdir):
     s.close()
 
 
+def run_scenario_progress_line_moves_and_is_cleared(brygge_bin, workdir):
+    """RFC 022 D-5a: on a real terminal, the progress line is rewritten in place with `\\r` (never
+    scrolled with newlines), visibly advances as the decode's own main loop runs, and is cleared — no
+    stale text left behind — before the final stderr sentence and the stdout report that follow."""
+    dump = os.path.join(workdir, "progress.svndump")
+    with open(dump, "wb") as f:
+        f.write(svn_dump_many_revisions_fixture())
+    out = os.path.join(workdir, "progress-a.ir")
+
+    s = PtySession()
+    s.wait_for(lambda: b"proof$" in s.buffer, timeout=5)
+    s.send(f"cd {workdir}\n")
+    s.drain(0.3)
+    s.send(f"{brygge_bin} decode svn {dump} --out {out}; echo DONE:$?\n")
+    # `b"DONE:"` alone would also match the pty's own local echo of the typed command line (which
+    # contains the literal text `DONE:$?`, unexpanded) — almost immediately, long before the command
+    # has actually run. `DONE:` followed by a digit can only be the real, expanded exit status.
+    finished = s.wait_for(lambda: re.search(rb"DONE:[0-9]", s.buffer) is not None, timeout=120)
+    s.drain(0.5)
+    transcript = s.buffer
+
+    occurrences = [
+        (m.start(), int(m.group(1).replace(b",", b"")))
+        for m in re.finditer(rb"decode: ([0-9,]+) of ([0-9,]+) revisions", transcript)
+    ]
+    distinct_counts = sorted({n for _, n in occurrences})
+    moved = len(distinct_counts) >= 3
+    no_newline_between = all(
+        b"\n" not in transcript[a:b] for (a, _), (b, _) in zip(occurrences, occurrences[1:])
+    )
+    # A clearing sequence: `\r`, a run of spaces at least as wide as a real progress line, `\r` again —
+    # searched for anywhere from the last progress occurrence onward (before the report/sentence that
+    # follows it).
+    cleared = False
+    if occurrences:
+        tail = transcript[occurrences[-1][0] :]
+        cleared = bool(re.search(rb"\r {10,}\r", tail))
+    cr_count = transcript.count(b"\r")
+
+    extra = [
+        f"decode ran to completion: {finished}",
+        f"progress occurrences seen: {len(occurrences)}",
+        f"distinct progress counts observed: {distinct_counts[:10]}"
+        f"{'...' if len(distinct_counts) > 10 else ''}",
+        f"the line moved (>= 3 distinct counts seen): {moved}",
+        "consecutive progress updates share one line, no newline between them (rewritten with CR, "
+        f"never scrolled): {no_newline_between}",
+        f"carriage returns observed in the transcript: {cr_count}",
+        f"the line was cleared (a run of spaces between two CRs) before the next output: {cleared}",
+        f"artifact {out} exists: {os.path.exists(out)}",
+    ]
+    report("the progress line moves and is cleared before the report", transcript, extra)
+    s.close()
+
+
+def run_scenario_kill9_during_progress_line(brygge_bin, workdir):
+    """RFC 022 D-5a §7: `kill -9` the decode process while its progress line is actually on screen (not
+    through the pty — a real external kill, as `run_scenario_kill9` already does for D-3's own cleanup
+    proof).
+
+    What this can actually observe, given today's wiring (important to state plainly, not just "it
+    worked"): `decode`'s progress line only ever appears *before* `atomic_write` registers the output
+    artifact with the watchdog (the whole decode finishes, and this run's own progress line is already
+    cleared, before any path is registered at all) — so a kill landing while the line is still on screen
+    always lands before anything is registered. By D-1 ("on a normal end, nothing is registered and the
+    watchdog exits silently" — the same holds for a kill with nothing registered yet, [`sentence`]'s own
+    callers are both conditioned on `removed`/`not_removed` being non-empty), the correct, honest
+    observation here is that the watchdog prints **nothing at all**, not that its sentence lands on a
+    fresh line — there is no sentence to place. The fresh-line fix itself (the `ensure_fresh_line`
+    closure in `watchdog.rs::run_watchdog_loop`) stays a defensive property for whichever future phase
+    first registers a path *while* showing its own progress line (`encode git`'s fast-import write is
+    the likely first one) — this script cannot exercise that overlap until such a phase exists."""
+    dump = os.path.join(workdir, "kill9-progress.svndump")
+    with open(dump, "wb") as f:
+        f.write(svn_dump_many_revisions_fixture())
+    out = os.path.join(workdir, "kill9-progress-a.ir")
+
+    s = PtySession()
+    s.wait_for(lambda: b"proof$" in s.buffer, timeout=5)
+    s.send(f"cd {workdir}\n")
+    s.drain(0.3)
+    s.send(f"{brygge_bin} decode svn {dump} --out {out}\n")
+
+    progress_seen = s.wait_for(lambda: b"decode: " in s.buffer, timeout=30)
+    child_pid = direct_child_pid(s.shell_pid())
+    killed = False
+    if child_pid:
+        os.kill(child_pid, signal.SIGKILL)  # a real external kill -9, never through the pty
+        killed = True
+    # Nothing is expected to appear; this just gives the watchdog a fair window to print something if it
+    # were going to, before concluding it did not.
+    time.sleep(2.0)
+    s.drain(2.0)
+    transcript = s.buffer
+    tmp_registered = any(
+        name.startswith(".kill9-progress-a.ir.brygge-tmp-") for name in os.listdir(workdir)
+    )
+    extra = [
+        f"a progress line was visible before kill -9: {progress_seen}",
+        f"decode process pid: {child_pid}, SIGKILL sent: {killed}",
+        f"a temp artifact was ever registered (expected: False — killed before atomic_write ran): "
+        f"{tmp_registered}",
+        f"the watchdog printed an 'interrupted' sentence (expected: False, per D-1, since nothing was "
+        f"ever registered): {b'interrupted:' in transcript}",
+    ]
+    report("kill -9 during a visible progress line (nothing registered yet: silence is correct)", transcript, extra)
+    s.close()
+
+
 def main():
     brygge_bin = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_BIN
     if not os.path.exists(brygge_bin):
@@ -334,6 +494,8 @@ def main():
         run_scenario_ctrl_z(brygge_bin, workdir)
         run_scenario_kill9(brygge_bin, workdir)
         run_scenario_normal(brygge_bin, workdir)
+        run_scenario_progress_line_moves_and_is_cleared(brygge_bin, workdir)
+        run_scenario_kill9_during_progress_line(brygge_bin, workdir)
     finally:
         import shutil
 
