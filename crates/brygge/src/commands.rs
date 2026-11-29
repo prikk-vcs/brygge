@@ -690,12 +690,30 @@ pub fn run_decode(
         }
     };
 
+    // RFC 022 D-5a, F-3: the same one-terminal-check-before-the-phase rule the decode phase above
+    // already follows — `is_terminal` is already known from that check, reused here rather than asking
+    // stderr twice for a fact that cannot have changed mid-run. `brygge_ir::artifact::write_to` has no
+    // progress hook of its own (review 098 Q3: no total in this unit), so this is a bare, ever-growing
+    // byte count, `total: None` always — never "of N", and never a `(so far: …)` clause (F-1 is still
+    // the owner's decision, not pre-empted here).
+    let mut write_progress = is_terminal
+        .then(|| crate::progress::plain_sink("decode: writing the artifact, ", " bytes"));
     let written = atomic_write(out, guard, |f| {
-        let mut w = std::io::BufWriter::new(f);
+        let mut w = std::io::BufWriter::new(crate::progress::CountingWriter::new(
+            f,
+            write_progress
+                .as_mut()
+                .map(|sink| move |done: u64| sink(done, None)),
+        ));
         brygge_ir::artifact::write_to(&ir, &mut w).map_err(std::io::Error::other)?;
         w.flush()?;
-        w.get_ref().metadata().map(|m| m.len())
+        w.get_ref().get_ref().metadata().map(|m| m.len())
     });
+    // D-5a §6: cleared before the very next stderr output below, exactly as the decode phase's own line
+    // already is.
+    if is_terminal {
+        crate::progress::clear_progress_line();
+    }
     let artifact_len = match written {
         Ok(len) => len,
         Err(e) => {

@@ -6,10 +6,14 @@
 //! throttle (D-5a §4).
 //!
 //! [`decode_sink`] builds the one [`brygge_ir::progress::Sink`] `decode`/`verify --against-source` give
-//! to a decoder's `decode_with_progress` (library-driven). The CLI's own phases (writing the artifact,
-//! `encode git`'s import/check, `transform`'s check) would use [`Throttle`]/[`Printer`]/[`render`]
-//! directly, the same formatter and throttle, "without the library" (D-5a §5) — not wired to any of
-//! those phases in this batch (see the batch's own request for why).
+//! to a decoder's `decode_with_progress` (library-driven). The CLI's own phases — writing the artifact,
+//! `encode git`'s import/check, `transform`'s check (RFC 022 D-5a, F-3) — use [`plain_sink`], built
+//! directly over [`Throttle`]/[`Printer`]/[`render`], the same formatter and throttle, "without the
+//! library" (D-5a §5): none of them is decoder-driven (nothing to drop or flag), and two of them
+//! (`encode_git/`'s own import and check) live in a module `tools/check-ir-isolation.sh` restricts to
+//! `brygge_ir` and `std` alone, so they can only ever receive a plain `(done, total)` callback, never
+//! this module directly — [`plain_sink`] is what `commands.rs` builds that callback from, outside
+//! `encode_git/`, every time.
 
 use std::time::Instant;
 
@@ -234,6 +238,104 @@ pub fn clear_progress_line() {
     let mut buf: Vec<u8> = Vec::new();
     if printer.clear(&mut buf).is_ok() {
         crate::output::stderr_raw(&String::from_utf8_lossy(&buf));
+    }
+}
+
+/// Builds a throttled, rendered progress callback for one of the CLI's own non-decoder phases (RFC 022
+/// D-5a, F-3: writing the artifact, `encode git`'s import/check, `transform`'s check): the same
+/// `Throttle`/`Printer`/`render` [`decode_sink`] uses, but driven directly by a plain `(done, total)`
+/// pair instead of a [`brygge_ir::progress::Tick`] — these phases are not decoder-driven, so there is
+/// nothing to drop or flag, and every line this builds passes `so_far: None` to [`render`], always: F-1
+/// (review 216) — whether/how a running "so far" count works at all — is still the owner's decision, not
+/// pre-empted by any line this function renders. `before`/`after` are exactly [`render`]'s own; `total:
+/// None` means "no total known in this unit at all" (the artifact write's running byte count), never
+/// "not yet computed" — when `total` is `Some`, the final tick (`total == Some(done)`) is always shown,
+/// never dropped by the throttle, the same rule [`decode_sink`] itself follows.
+pub(crate) fn plain_sink(
+    before: &'static str,
+    after: &'static str,
+) -> impl FnMut(u64, Option<u64>) {
+    let start = Instant::now();
+    let mut throttle = Throttle::new(MAX_TICKS_PER_SECOND);
+    let mut printer = Printer::new();
+    move |done: u64, total: Option<u64>| {
+        let now_ms =
+            u64::try_from(Instant::now().duration_since(start).as_millis()).unwrap_or(u64::MAX);
+        let is_last = total == Some(done);
+        if !is_last && !throttle.allow(now_ms) {
+            return;
+        }
+        let line = render(before, done, total, after, None);
+        let mut buf: Vec<u8> = Vec::new();
+        if printer.write(&mut buf, &line).is_ok() {
+            crate::output::stderr_raw(&String::from_utf8_lossy(&buf));
+        }
+    }
+}
+
+/// A `Write`+`Seek` adapter that tracks the high-water mark of the stream position reached so far,
+/// delegating every write and seek unchanged to `inner`, and — when `on_progress` is given — calls it
+/// with the new high-water mark whenever a write pushes it forward (RFC 022 D-5a, F-3: `run_decode`'s own
+/// artifact-write phase, the one way it observes `brygge_ir::artifact::write_to`'s progress, since that
+/// function takes any `Write + Seek` and has no progress hook of its own — review 098 Q3: there is no
+/// total in the same unit as the final byte count, so this is a bare, ever-growing count, never "of N").
+///
+/// Tracking the *high-water mark*, not simply the sum of bytes passed to `write`, matters because
+/// `write_to` seeks back once, near the very end, to patch a fixed-offset digest placeholder it wrote
+/// first — without this, that patch (a write at an *earlier* position) would read as new progress past
+/// the file's real, already-reached length. A seek alone (no write) never calls `on_progress`: only a
+/// write that extends the high-water mark is "progress" in the sense this line reports.
+pub(crate) struct CountingWriter<W, F> {
+    inner: W,
+    pos: u64,
+    max_pos: u64,
+    on_progress: Option<F>,
+}
+
+impl<W, F: FnMut(u64)> CountingWriter<W, F> {
+    /// Wraps `inner`, starting at position 0 (the caller must not have written to it yet) — `run_decode`
+    /// always wraps a freshly created temp file, so this is never violated in practice; a wrapper handed
+    /// something already partway through would simply under-report until its own writes catch the real
+    /// position up, never panic or miscount afterward.
+    pub(crate) fn new(inner: W, on_progress: Option<F>) -> Self {
+        Self {
+            inner,
+            pos: 0,
+            max_pos: 0,
+            on_progress,
+        }
+    }
+
+    /// The wrapped writer, for a caller that still needs it directly (e.g. `run_decode`'s own
+    /// `File::metadata` call, through one more [`std::io::BufWriter::get_ref`]-style hop).
+    pub(crate) fn get_ref(&self) -> &W {
+        &self.inner
+    }
+}
+
+impl<W: std::io::Write, F: FnMut(u64)> std::io::Write for CountingWriter<W, F> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.pos += n as u64;
+        if self.pos > self.max_pos {
+            self.max_pos = self.pos;
+            if let Some(cb) = &mut self.on_progress {
+                cb(self.max_pos);
+            }
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W: std::io::Seek, F> std::io::Seek for CountingWriter<W, F> {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        let new_pos = self.inner.seek(pos)?;
+        self.pos = new_pos;
+        Ok(new_pos)
     }
 }
 

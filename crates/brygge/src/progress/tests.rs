@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+use std::io::{Seek, Write};
+
 use super::*;
 
 // ---- grouped: the thousands separator -----------------------------------------------------------
@@ -299,4 +301,74 @@ fn decode_sink_builds_without_panicking_and_can_be_called() {
         reason: "r".into(),
     });
     builder.progress(Phase::Commits, 10, Some(10));
+}
+
+// ---- plain_sink: the CLI's own non-decoder phases (RFC 022 D-5a, F-3) ---------------------------
+
+#[test]
+fn plain_sink_builds_without_panicking_and_can_be_called() {
+    // Cannot observe stderr directly (writes through `crate::output::stderr_raw`, as `decode_sink`
+    // does) — this proves it is constructible and callable with both a known and an unknown total,
+    // without panicking, the same sanity check `decode_sink_builds_without_panicking_and_can_be_called`
+    // gives its own sink.
+    let mut sink = plain_sink("decode: writing the artifact, ", " bytes");
+    sink(1, None);
+    sink(412, None);
+    let mut counted = plain_sink("encode-git: writing atom ", " atoms");
+    counted(1, Some(10));
+    counted(10, Some(10));
+}
+
+// ---- CountingWriter: the byte-counting Write+Seek adapter behind the artifact-write phase --------
+
+#[test]
+fn counting_writer_delegates_writes_unchanged() {
+    let mut out = Vec::new();
+    let mut w = CountingWriter::new(&mut out, None::<fn(u64)>);
+    w.write_all(b"hello").unwrap();
+    w.write_all(b" world").unwrap();
+    assert_eq!(out, b"hello world");
+}
+
+#[test]
+fn counting_writer_reports_the_high_water_mark_after_each_write() {
+    let mut out = Vec::new();
+    let mut seen: Vec<u64> = Vec::new();
+    {
+        let mut w = CountingWriter::new(&mut out, Some(|n: u64| seen.push(n)));
+        w.write_all(b"abc").unwrap();
+        w.write_all(b"de").unwrap();
+    }
+    assert_eq!(seen, vec![3, 5]);
+}
+
+#[test]
+fn counting_writer_does_not_regress_on_a_backward_seek_and_patch() {
+    // Mirrors `brygge_ir::artifact::write_to`'s own pattern: a placeholder written first, more content
+    // after, then a short seek back to patch the placeholder in place — the high-water mark must stay
+    // at the content's own full length throughout, never dip to the patch's smaller offset, and the
+    // patch itself (entirely within already-reached territory) must report no further progress at all.
+    let mut out = std::io::Cursor::new(Vec::<u8>::new());
+    let mut seen: Vec<u64> = Vec::new();
+    {
+        let mut w = CountingWriter::new(&mut out, Some(|n: u64| seen.push(n)));
+        w.write_all(&[0u8; 4]).unwrap(); // the placeholder
+        w.write_all(b"the rest of the content").unwrap();
+        w.seek(std::io::SeekFrom::Start(0)).unwrap();
+        w.write_all(&[1u8; 4]).unwrap(); // the patch, fully inside what was already written
+        w.seek(std::io::SeekFrom::End(0)).unwrap();
+    }
+    assert_eq!(seen, vec![4, 27]);
+    assert_eq!(
+        &out.get_ref()[..4],
+        &[1u8; 4],
+        "the patch itself still lands"
+    );
+}
+
+#[test]
+fn counting_writer_get_ref_reaches_the_wrapped_writer() {
+    let inner = Vec::<u8>::new();
+    let w = CountingWriter::new(inner, None::<fn(u64)>);
+    assert_eq!(w.get_ref(), &Vec::<u8>::new());
 }
