@@ -148,6 +148,16 @@ Track-B prikk-encoder RFC; its design begins when prikk's import foundations exi
   untrusted-input path must get an architect security review against `brygge-03` and **revisit the threat
   model** (a touching change *updates* it; others *re-verify*).
 
+### 6a. Who decides design (the owner, 2026-11-29, review 217)
+
+- **Design, and judging design, is the architect's (and finally the owner's).** A handoff states the design
+  completely: types and signatures, the wording users read, where each piece lives, and what each test proves.
+- **A design choice no handoff settles is not the implementer's to make.** Stop that part, ask in
+  `.git-exclude/review-requests/NNN-question-<topic>.md`, and carry on with the rest.
+- **A fact-finding request is answered with facts and file:line evidence,** never with a recommendation.
+- **Reports state facts:** what was built, whether it matches the handoff exactly, tests and CI. Never whether a
+  design is good.
+
 ## 7. Building, testing, and the gates
 
 **Local runs respect the machine (the owner, 2026-11-28, review 209):** CPU heat and the budget count, as well as
@@ -235,16 +245,6 @@ additive-fit confirmation → a new `brygge-decode-<src>` crate exposing `decode
 `decode_source`/`source_kind_of`. The IR should hold it with no contract change, or with a new field under
 RFC 011's rules (a non-critical field is additive; a critical one is a contract version bump). Any
 contract change is a deliberate, owner-approved event, never a silent one.
-
-### 6a. Who decides design (the owner, 2026-11-29, review 217)
-
-- **Design, and judging design, is the architect's (and finally the owner's).** A handoff states the design
-  completely: types and signatures, the wording users read, where each piece lives, and what each test proves.
-- **A design choice no handoff settles is not the implementer's to make.** Stop that part, ask in
-  `.git-exclude/review-requests/NNN-question-<topic>.md`, and carry on with the rest.
-- **A fact-finding request is answered with facts and file:line evidence,** never with a recommendation.
-- **Reports state facts:** what was built, whether it matches the handoff exactly, tests and CI. Never whether a
-  design is good.
 
 ### 7a. Running code safely (the owner's rulings of 2026-11-28, after incident 094)
 
