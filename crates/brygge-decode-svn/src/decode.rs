@@ -10,6 +10,7 @@ use brygge_ir::model::{
     AtomId, DropRecord, Flag, FlagKind, Identity, ImportProvenance, Ir, LossBoundary, LossClass,
     MetadataClaims, RefKind, RefRecord, SourceIdentity, SourceKind, Text,
 };
+use brygge_ir::progress::{Phase, Sink};
 use brygge_ir::status::{Derivation, DerivationKind, EpistemicStatus};
 
 use crate::layout::{self, Root};
@@ -55,7 +56,27 @@ pub fn decode_with_storage(
     opts: &Options,
     storage: &Storage,
 ) -> Result<Ir, Error> {
-    decode_with(source, opts, &Limits::default(), storage)
+    decode_with(source, opts, &Limits::default(), storage, None)
+}
+
+/// [`decode_with_storage`], additionally reporting progress to `sink` as the main revision loop runs
+/// (RFC 022 D-5a): one [`brygge_ir::progress::Tick`] (`Phase::Revisions`) per revision, against the exact
+/// total (`dump.revisions.len()`, already known from this decoder's own eager parse — review 098 Q1's
+/// correction to the original handoff: SVN's dump format does not itself declare a revision count, this
+/// decoder's eager parse just happens to make the total free). Routed to `--branch-lines`'s own module
+/// exactly like every other option, when set. [`decode`] and [`decode_with_storage`] call the very same
+/// private body with no sink at all, so a caller with no progress sink takes exactly today's compiled
+/// path.
+///
+/// # Errors
+/// As [`decode_with_storage`].
+pub fn decode_with_progress(
+    source: &Source,
+    opts: &Options,
+    storage: &Storage,
+    sink: Sink,
+) -> Result<Ir, Error> {
+    decode_with(source, opts, &Limits::default(), storage, Some(sink))
 }
 
 /// [`decode`] with explicit resource ceilings (RFC 010 D-4): tests use small ones instead of needing
@@ -65,12 +86,13 @@ pub(crate) fn decode_with(
     opts: &Options,
     limits: &Limits,
     storage: &Storage,
+    progress: Option<Sink>,
 ) -> Result<Ir, Error> {
     // RFC 019 Amendment A: `--branch-lines` replaces the single whole-repository spine below with one
     // line of history per branch/tag root — a completely different atom shape, so it is its own module,
     // not a variant woven through this function. Without it, nothing here changes, byte for byte.
     if opts.branch_lines {
-        return crate::branch_lines::decode_with(source, opts, limits, storage);
+        return crate::branch_lines::decode_with(source, opts, limits, storage, progress);
     }
     let bytes = source.load_with(limits)?;
     let dump = dumpstream::parse_dump_with(&bytes, limits)?;
@@ -116,12 +138,20 @@ pub(crate) fn decode_with(
         },
     };
     let mut builder = IrBuilder::with_storage(provenance, storage).map_err(Error::Ir)?;
+    if let Some(sink) = progress {
+        builder.set_progress(sink);
+    }
     let mut loss = Loss::default();
 
     if dump.revisions.is_empty() {
-        builder.set_loss(loss.into_boundary());
+        builder.set_loss(loss.to_boundary());
         return builder.finish().map_err(Error::Ir);
     }
+
+    // RFC 022 D-5a: the revision loop's own total is exact and already in hand — the whole dump was
+    // eagerly parsed above (review 098 Q1).
+    let revision_total = u64::try_from(dump.revisions.len()).unwrap_or(u64::MAX);
+    let mut revision_done: u64 = 0;
 
     // RFC 010 increment 1 — bound snapshot retention. A `copyfrom` may name any past revision, so a
     // first pass collects exactly which revisions are referenced; the main pass keeps a tree snapshot only
@@ -229,6 +259,8 @@ pub(crate) fn decode_with(
             kept.insert(number, applied.tree.clone());
         }
         prev_tree = applied.tree;
+        revision_done += 1;
+        builder.progress(Phase::Revisions, revision_done, Some(revision_total));
     }
 
     #[cfg(test)]
@@ -245,7 +277,17 @@ pub(crate) fn decode_with(
         }
     }
 
-    builder.set_loss(loss.into_boundary());
+    // RFC 022 D-5a: `set_loss` first, carrying only the static representation drop and
+    // `deleted_or_moved_roots` (decided only once `reconstruct_refs` has run, just above, which needs
+    // the complete `heads`/final tree). `mergeinfo`/`workflow`/`custom`/`empty_dirs`/`unparseable_dates`
+    // are this decoder's own running state, decided entirely within the main per-revision loop above with
+    // no dependency on `reconstruct_refs` at all, so they go through `add_drop` instead, right below —
+    // never through this `set_loss` call, which would otherwise duplicate them. Calling `add_drop` after
+    // `set_loss` keeps this safe regardless of which was chronologically decided first:
+    // `IrBuilder::finish`'s canonical sort of the drop list is a pure function of each record's own
+    // content, never of insertion order (review 098 Q2).
+    builder.set_loss(loss.to_boundary());
+    loss.push_loop_drops(&mut builder);
     builder.finish().map_err(Error::Ir)
 }
 
@@ -393,57 +435,18 @@ struct Loss {
 }
 
 impl Loss {
-    fn into_boundary(self) -> LossBoundary {
+    /// RFC 022 D-5a: only the always-present static drop, and `deleted_or_moved_roots` — decided only
+    /// once `reconstruct_refs` has run (it needs the complete `heads`/final tree, which the main
+    /// per-revision loop alone does not have). Everything the main loop itself can fully decide
+    /// (`mergeinfo`/`workflow`/`custom`/`empty_dirs`/`unparseable_dates`) is pushed separately by
+    /// [`push_loop_drops`](Self::push_loop_drops), through `add_drop`, not built here any more.
+    fn to_boundary(&self) -> LossBoundary {
         let mut dropped = vec![DropRecord {
             class: LossClass::Representation,
             what: "SVN physical storage and dumpstream framing".to_string(),
             reason: "representation not assertion; the logical revisions are preserved".to_string(),
             step: None,
         }];
-        if self.mergeinfo {
-            dropped.push(DropRecord {
-                class: LossClass::AdvisoryUnreliable,
-                what: "svn:mergeinfo".to_string(),
-                reason:
-                    "advisory merge tracking, frequently incomplete; never promoted to a merge \
-                         parent"
-                        .to_string(),
-                step: None,
-            });
-        }
-        if self.workflow {
-            dropped.push(DropRecord {
-                class: LossClass::Representation,
-                what: "svn:eol-style / svn:keywords / svn:ignore (working-copy hints)".to_string(),
-                reason:
-                    "the stored normal-form bytes are carried verbatim; keyword/EOL expansion is \
-                         a working-copy transform, not history"
-                        .to_string(),
-                step: None,
-            });
-        }
-        if self.custom {
-            dropped.push(DropRecord {
-                class: LossClass::Other,
-                what: "custom (user-defined) properties".to_string(),
-                reason:
-                    "not carried in this version (nothing consumes them, and the IR contract is \
-                         not grown speculatively)"
-                        .to_string(),
-                step: None,
-            });
-        }
-        if self.empty_dirs > 0 {
-            dropped.push(DropRecord {
-                class: LossClass::Representation,
-                what: format!("empty directories ({})", self.empty_dirs),
-                reason:
-                    "the IR has no empty-directory entity (as Git/prikk); the directory carried \
-                         no file"
-                        .to_string(),
-                step: None,
-            });
-        }
         if self.deleted_or_moved_roots > 0 {
             dropped.push(DropRecord {
                 class: LossClass::Other,
@@ -458,8 +461,60 @@ impl Loss {
                 step: None,
             });
         }
+        LossBoundary { dropped }
+    }
+
+    /// The main per-revision loop's own drops (RFC 022 D-5a), pushed through
+    /// [`IrBuilder::add_drop`] — each omitted when its count/flag is zero/false, exactly as
+    /// [`to_boundary`](Self::to_boundary) always omitted it, with wording byte-for-byte unchanged
+    /// from before this split.
+    fn push_loop_drops(&self, builder: &mut IrBuilder) {
+        if self.mergeinfo {
+            builder.add_drop(DropRecord {
+                class: LossClass::AdvisoryUnreliable,
+                what: "svn:mergeinfo".to_string(),
+                reason:
+                    "advisory merge tracking, frequently incomplete; never promoted to a merge \
+                         parent"
+                        .to_string(),
+                step: None,
+            });
+        }
+        if self.workflow {
+            builder.add_drop(DropRecord {
+                class: LossClass::Representation,
+                what: "svn:eol-style / svn:keywords / svn:ignore (working-copy hints)".to_string(),
+                reason:
+                    "the stored normal-form bytes are carried verbatim; keyword/EOL expansion is \
+                         a working-copy transform, not history"
+                        .to_string(),
+                step: None,
+            });
+        }
+        if self.custom {
+            builder.add_drop(DropRecord {
+                class: LossClass::Other,
+                what: "custom (user-defined) properties".to_string(),
+                reason:
+                    "not carried in this version (nothing consumes them, and the IR contract is \
+                         not grown speculatively)"
+                        .to_string(),
+                step: None,
+            });
+        }
+        if self.empty_dirs > 0 {
+            builder.add_drop(DropRecord {
+                class: LossClass::Representation,
+                what: format!("empty directories ({})", self.empty_dirs),
+                reason:
+                    "the IR has no empty-directory entity (as Git/prikk); the directory carried \
+                         no file"
+                        .to_string(),
+                step: None,
+            });
+        }
         if self.unparseable_dates > 0 {
-            dropped.push(DropRecord {
+            builder.add_drop(DropRecord {
                 class: LossClass::Other,
                 what: format!("unparseable svn:date ({})", self.unparseable_dates),
                 reason: "svn:date did not parse as an SVN-format timestamp; no time is carried \
@@ -468,7 +523,6 @@ impl Loss {
                 step: None,
             });
         }
-        LossBoundary { dropped }
     }
 }
 

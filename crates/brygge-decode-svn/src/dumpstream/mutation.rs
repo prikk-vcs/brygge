@@ -336,6 +336,7 @@ fn decode_check(path: &std::path::Path, limits: &crate::source::Limits, bytes: &
         &crate::Options::default(),
         limits,
         &brygge_ir::Storage::Memory,
+        None,
     );
     Outcome::Ok
 }
@@ -366,6 +367,7 @@ fn decoding_a_mutated_dumpstream_never_panics() {
             &crate::Options::default(),
             &limits,
             &brygge_ir::Storage::Memory,
+            None,
         )
         .is_ok(),
         "the unmutated rich seed must decode cleanly"

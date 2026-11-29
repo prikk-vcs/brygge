@@ -21,6 +21,7 @@ use brygge_ir::model::{
     AtomId, CopyRecord, DropRecord, Flag, FlagKind, Identity, ImportProvenance, Ir, LossBoundary,
     LossClass, MetadataClaims, PathOp, RefKind, RefRecord, SourceIdentity, SourceKind, Text,
 };
+use brygge_ir::progress::{Phase, Sink};
 use brygge_ir::status::{Derivation, DerivationKind, EpistemicStatus};
 
 use crate::layout::{self, Root};
@@ -43,6 +44,7 @@ pub(crate) fn decode_with(
     opts: &Options,
     limits: &Limits,
     storage: &Storage,
+    progress: Option<Sink>,
 ) -> Result<Ir, Error> {
     let bytes = source.load_with(limits)?;
     let dump = dumpstream::parse_dump_with(&bytes, limits)?;
@@ -82,12 +84,34 @@ pub(crate) fn decode_with(
         },
     };
     let mut builder = IrBuilder::with_storage(provenance, storage).map_err(Error::Ir)?;
+    if let Some(sink) = progress {
+        builder.set_progress(sink);
+    }
+    // RFC 022 D-5a: every drop this module can record is decided either unconditionally (this one,
+    // always present, known before anything else runs) or during the main per-revision loop below —
+    // nothing here needs a subsequent pass the way the whole-repository spine's `reconstruct_refs` does.
+    // `set_loss` is therefore called exactly once, now, before the loop even starts, so every other drop
+    // (pushed through `add_drop`, including from inside the loop itself for `outside_drops`) is safe to
+    // record at any point afterward without this wholesale call ever replacing what `add_drop` already
+    // pushed.
+    builder.set_loss(LossBoundary {
+        dropped: vec![DropRecord {
+            class: LossClass::Representation,
+            what: "SVN physical storage and dumpstream framing".to_string(),
+            reason: "representation not assertion; the logical revisions are preserved".to_string(),
+            step: None,
+        }],
+    });
     let mut loss = Loss::default();
 
     if dump.revisions.is_empty() {
-        builder.set_loss(loss.into_boundary());
         return builder.finish().map_err(Error::Ir);
     }
+
+    // RFC 022 D-5a: the revision loop's own total is exact and already in hand — the whole dump was
+    // eagerly parsed above (review 098 Q1), exactly as the whole-repository spine's own loop.
+    let revision_total = u64::try_from(dump.revisions.len()).unwrap_or(u64::MAX);
+    let mut revision_done: u64 = 0;
 
     // Snapshot retention (RFC 010 increment 1, unchanged): a copyfrom — including the one that creates a
     // line by copying a whole root — always names an earlier revision, collected here exactly as the
@@ -121,7 +145,6 @@ pub(crate) fn decode_with(
     // newest atom on <src>'s line at or before <rev>".
     let mut history: HashMap<String, BTreeMap<u64, AtomId>> = HashMap::new();
     let mut dead_lives: Vec<DeadLife> = Vec::new();
-    let mut outside_drops: Vec<DropRecord> = Vec::new();
     let mut revisions_with_no_branch_change: u64 = 0u64;
     // D-9 §2 / review 147 F-3: a root's first atom, created by copying from a path outside every
     // recognized root. The behaviour (a fresh line, no parent) is unchanged; this only counts it, into
@@ -198,11 +221,15 @@ pub(crate) fn decode_with(
         }
 
         // Outside every root: each changed path there is its own drop (D-9 §2), on top of the existing
-        // aggregate convention-violation flag computed once at the end.
+        // aggregate convention-violation flag computed once at the end. RFC 022 D-5a: each occurrence
+        // already has its own self-contained key (`r{number} {path}`), so this needs no redesign to go
+        // straight through `add_drop`, at the exact point it is decided — unlike every other drop this
+        // decoder records, which aggregates a running count into one record's text and so cannot move
+        // here without changing the final artifact (review 098 Q2).
         for op in &applied.ops {
             let path = op_path(op);
             if layout::classify(path, &opts.layout).is_none() {
-                outside_drops.push(DropRecord {
+                builder.add_drop(DropRecord {
                     class: LossClass::Other,
                     what: format!("r{number} {path}"),
                     reason: "outside the trunk/branches/tags layout; on no branch-lines line"
@@ -388,6 +415,8 @@ pub(crate) fn decode_with(
         }
         prev_tree = applied.tree;
         revnum_to_atom.insert(number, placeholder_atom);
+        revision_done += 1;
+        builder.progress(Phase::Revisions, revision_done, Some(revision_total));
     }
 
     if live.is_empty() && dead_lives.is_empty() {
@@ -454,9 +483,12 @@ pub(crate) fn decode_with(
         );
     }
 
-    loss.outside_root_ops = outside_drops;
     loss.revisions_with_no_branch_change = revisions_with_no_branch_change;
-    builder.set_loss(loss.into_boundary());
+    // RFC 022 D-5a: `set_loss` already carries the one static drop, called before the loop even started
+    // — everything else this module records (`outside_drops`, pushed above, directly through
+    // `add_drop`, at each occurrence) goes through `add_drop` too, including these aggregate counts,
+    // decided entirely within the main per-revision loop just finished.
+    loss.push_loop_drops(&mut builder);
     builder.finish().map_err(Error::Ir)
 }
 
@@ -740,7 +772,10 @@ fn metadata_from_props(
     }
 }
 
-/// Accumulated loss categories across a branch-lines import.
+/// Accumulated loss categories across a branch-lines import — every one of them decided entirely within
+/// the main per-revision loop (RFC 022 D-5a), so (unlike the whole-repository spine's `Loss`) none of
+/// these needs a subsequent pass; the always-present static drop is handled separately, directly at
+/// `decode_with`'s own call site, since it needs no state from this struct at all.
 #[derive(Debug, Default)]
 struct Loss {
     mergeinfo: bool,
@@ -748,20 +783,18 @@ struct Loss {
     custom: bool,
     empty_dirs: usize,
     unparseable_dates: usize,
-    outside_root_ops: Vec<DropRecord>,
     revisions_with_no_branch_change: u64,
 }
 
 impl Loss {
-    fn into_boundary(self) -> LossBoundary {
-        let mut dropped = vec![DropRecord {
-            class: LossClass::Representation,
-            what: "SVN physical storage and dumpstream framing".to_string(),
-            reason: "representation not assertion; the logical revisions are preserved".to_string(),
-            step: None,
-        }];
+    /// Push every drop this struct's fields describe, through [`IrBuilder::add_drop`] — each omitted
+    /// when its count/flag is zero/false, exactly as the pre-RFC-022-D-5a `into_boundary` always omitted
+    /// it, with wording byte-for-byte unchanged. `outside_drops` (D-9 §2) is not among these: each of its
+    /// occurrences already has its own self-contained key and goes through `add_drop` directly, at the
+    /// point in the main loop it is decided (see that call site).
+    fn push_loop_drops(&self, builder: &mut IrBuilder) {
         if self.mergeinfo {
-            dropped.push(DropRecord {
+            builder.add_drop(DropRecord {
                 class: LossClass::AdvisoryUnreliable,
                 what: "svn:mergeinfo".to_string(),
                 reason:
@@ -772,7 +805,7 @@ impl Loss {
             });
         }
         if self.workflow {
-            dropped.push(DropRecord {
+            builder.add_drop(DropRecord {
                 class: LossClass::Representation,
                 what: "svn:eol-style / svn:keywords / svn:ignore (working-copy hints)".to_string(),
                 reason:
@@ -783,7 +816,7 @@ impl Loss {
             });
         }
         if self.custom {
-            dropped.push(DropRecord {
+            builder.add_drop(DropRecord {
                 class: LossClass::Other,
                 what: "custom (user-defined) properties".to_string(),
                 reason:
@@ -794,7 +827,7 @@ impl Loss {
             });
         }
         if self.empty_dirs > 0 {
-            dropped.push(DropRecord {
+            builder.add_drop(DropRecord {
                 class: LossClass::Representation,
                 what: format!("empty directories ({})", self.empty_dirs),
                 reason:
@@ -805,7 +838,7 @@ impl Loss {
             });
         }
         if self.unparseable_dates > 0 {
-            dropped.push(DropRecord {
+            builder.add_drop(DropRecord {
                 class: LossClass::Other,
                 what: format!("unparseable svn:date ({})", self.unparseable_dates),
                 reason: "svn:date did not parse as an SVN-format timestamp; no time is carried \
@@ -815,7 +848,7 @@ impl Loss {
             });
         }
         if self.revisions_with_no_branch_change > 0 {
-            dropped.push(DropRecord {
+            builder.add_drop(DropRecord {
                 class: LossClass::Representation,
                 what: format!(
                     "revisions with no branch change ({})",
@@ -828,8 +861,6 @@ impl Loss {
                 step: None,
             });
         }
-        dropped.extend(self.outside_root_ops);
-        LossBoundary { dropped }
     }
 }
 

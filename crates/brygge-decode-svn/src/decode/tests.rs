@@ -1214,6 +1214,7 @@ fn decode_dump_with_limits(
         opts,
         limits,
         &brygge_ir::Storage::Memory,
+        None,
     );
     let _ = std::fs::remove_file(&path);
     out

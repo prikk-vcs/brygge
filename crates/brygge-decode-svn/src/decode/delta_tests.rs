@@ -359,6 +359,7 @@ fn decode_bytes_with(bytes: &[u8], limits: &Limits) -> Result<Ir, Error> {
         &Options::default(),
         limits,
         &brygge_ir::Storage::Memory,
+        None,
     );
     let _ = std::fs::remove_file(&path);
     out
