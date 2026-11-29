@@ -11,9 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::content::{BlobId, ContentStore, Storage};
 use crate::model::{
-    AtomId, ChangeAtom, Content, CopyRecord, Flag, ImportProvenance, Ir, LossBoundary,
+    AtomId, ChangeAtom, Content, CopyRecord, DropRecord, Flag, ImportProvenance, Ir, LossBoundary,
     MetadataClaims, PathOp, RefRecord, SourceIdentity, TransformRecord,
 };
+use crate::progress::{Phase, Sink, Tick};
 use crate::status::EpistemicStatus;
 use crate::{Error, Result};
 
@@ -41,7 +42,6 @@ pub struct AtomDraft {
 pub(crate) const DEFAULT_MAX_IR_OPS: usize = 200_000_000;
 
 /// Builds an [`Ir`] deterministically.
-#[derive(Debug)]
 pub struct IrBuilder {
     content: ContentStore,
     atoms: Vec<ChangeAtom>,
@@ -53,6 +53,31 @@ pub struct IrBuilder {
     transforms: Vec<TransformRecord>,
     max_ops: usize,
     total_ops: usize,
+    /// RFC 022 D-5a: the sink [`set_progress`](Self::set_progress) gave, if any. `Sink` (`Box<dyn
+    /// FnMut(&Tick)>`) is not `Debug`, which is why this type hand-writes [`std::fmt::Debug`] below
+    /// instead of deriving it — the closure itself is never printed, only whether one is set.
+    progress: Option<Sink>,
+}
+
+impl std::fmt::Debug for IrBuilder {
+    /// Exactly what `#[derive(Debug)]` produced before `progress` existed, field for field, plus one
+    /// more line for `progress` that shows only whether a sink is set (RFC 022 D-5a) — never the closure
+    /// itself, which is not `Debug`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IrBuilder")
+            .field("content", &self.content)
+            .field("atoms", &self.atoms)
+            .field("known", &self.known)
+            .field("refs", &self.refs)
+            .field("provenance", &self.provenance)
+            .field("loss", &self.loss)
+            .field("flags", &self.flags)
+            .field("transforms", &self.transforms)
+            .field("max_ops", &self.max_ops)
+            .field("total_ops", &self.total_ops)
+            .field("progress", &self.progress.is_some())
+            .finish()
+    }
 }
 
 impl IrBuilder {
@@ -70,6 +95,7 @@ impl IrBuilder {
             transforms: Vec::new(),
             max_ops: DEFAULT_MAX_IR_OPS,
             total_ops: 0,
+            progress: None,
         }
     }
 
@@ -92,6 +118,7 @@ impl IrBuilder {
             transforms: Vec::new(),
             max_ops: DEFAULT_MAX_IR_OPS,
             total_ops: 0,
+            progress: None,
         })
     }
 
@@ -218,9 +245,51 @@ impl IrBuilder {
         self.loss = loss;
     }
 
+    /// Add one drop record, as it is decided (RFC 022 D-5a) — additive, and mirrors
+    /// [`add_flag`](Self::add_flag) exactly. A decoder that calls this as its own main loop decides each
+    /// drop must not also pass that same drop into a later [`set_loss`](Self::set_loss) call, which
+    /// replaces the whole boundary at once and would duplicate it ([`finish`](Self::finish) refuses two
+    /// drops that share `(class, step, what)`). Safe to call at any point before `finish`, in any order
+    /// relative to `set_loss`: `finish`'s own canonical sort of the drop list is a pure function of each
+    /// record's content, never of insertion order, so recording drops incrementally can never reorder or
+    /// otherwise change the final artifact (review 098 Q2).
+    pub fn add_drop(&mut self, record: DropRecord) {
+        self.loss.dropped.push(record);
+    }
+
     /// Add a flagged condition (RFC 011 D-8) — drives CLI exit 30.
     pub fn add_flag(&mut self, flag: Flag) {
         self.flags.push(flag);
+    }
+
+    /// Give the builder a sink to call on every [`progress`](Self::progress) tick (RFC 022 D-5a).
+    /// Additive: nothing calls this, and `progress` stays a no-op, unless a caller actually wants
+    /// progress reporting (today, only the CLI, and only when stderr is a terminal).
+    pub fn set_progress(&mut self, sink: Sink) {
+        self.progress = Some(sink);
+    }
+
+    /// Report one progress tick for `phase`: `done` of `total` (when the decoder's own loop knows it),
+    /// filled out with the builder's own current counts of what has been recorded as dropped
+    /// ([`LossBoundary::dropped`]'s length, so far — whatever [`add_drop`](Self::add_drop) and
+    /// [`set_loss`](Self::set_loss) have put there up to this call) and flagged
+    /// ([`add_flag`](Self::add_flag)'s count so far), then hands the sink a [`Tick`] (RFC 022 D-6: "the
+    /// progress line carries the running counts").
+    ///
+    /// A no-op when no sink has been given through [`set_progress`](Self::set_progress) — not even a
+    /// [`Tick`] is built in that case: this is what lets a caller with no progress sink compile to
+    /// exactly today's path, the same one `decode`/`decode_with_storage` always took (RFC 022 D-5a §4).
+    pub fn progress(&mut self, phase: Phase, done: u64, total: Option<u64>) {
+        if let Some(sink) = self.progress.as_mut() {
+            let tick = Tick {
+                phase,
+                done,
+                total,
+                dropped: u64::try_from(self.loss.dropped.len()).unwrap_or(u64::MAX),
+                flagged: u64::try_from(self.flags.len()).unwrap_or(u64::MAX),
+            };
+            sink(&tick);
+        }
     }
 
     /// Add one transform record (RFC 018 D-5), oldest first. Returns the step index this record now

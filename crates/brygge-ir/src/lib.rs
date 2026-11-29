@@ -15,7 +15,8 @@
 //! Modules: [`version`] the IR contract version + read gate · [`canon`] the hand-rolled canonical codec ·
 //! [`content`] the content-addressed blob store · [`status`] the epistemic-status type + taxonomy ·
 //! [`model`] the IR types · [`builder`] deterministic construction · [`artifact`] the single-file,
-//! digested, versioned container · [`honesty`] the loss boundary + the recoverable fidelity report.
+//! digested, versioned container · [`honesty`] the loss boundary + the recoverable fidelity report ·
+//! [`progress`] the opt-in, additive progress-reporting types (RFC 022 D-5a).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -26,6 +27,7 @@ pub(crate) mod canon;
 pub mod content;
 pub mod honesty;
 pub mod model;
+pub mod progress;
 pub mod restamp;
 pub mod status;
 pub mod transform;
@@ -40,6 +42,7 @@ pub use model::{
     FlagKind, Identity, ImportProvenance, Ir, LossBoundary, LossClass, MetadataClaims, PathOp,
     RefKind, RefRecord, Signature, SourceIdentity, SourceKind, Text, Time, TransformRecord,
 };
+pub use progress::{Phase, Sink, Tick};
 pub use status::{Derivation, DerivationKind, EpistemicStatus};
 pub use version::ContractVersion;
 
