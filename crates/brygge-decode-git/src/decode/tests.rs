@@ -1713,6 +1713,7 @@ fn a_flat_tree_at_the_entry_ceiling_decodes_but_one_more_is_refused() {
         &Options::default(),
         &limits,
         &Storage::Memory,
+        None,
     )
     .expect("20 entries is exactly the injected 20-entry ceiling");
 
@@ -1724,6 +1725,7 @@ fn a_flat_tree_at_the_entry_ceiling_decodes_but_one_more_is_refused() {
         &Options::default(),
         &limits,
         &Storage::Memory,
+        None,
     ) {
         Err(crate::Error::ResourceLimit { .. }) => {}
         other => panic!("expected a resource-limit refusal, got {other:?}"),
@@ -1747,7 +1749,13 @@ fn a_small_shared_subtree_bomb_is_refused_by_the_entry_ceiling() {
         ..Limits::default()
     };
     let start = std::time::Instant::now();
-    match decode_with(r.path(), &Options::default(), &limits, &Storage::Memory) {
+    match decode_with(
+        r.path(),
+        &Options::default(),
+        &limits,
+        &Storage::Memory,
+        None,
+    ) {
         Err(crate::Error::ResourceLimit { .. }) => {}
         other => panic!("expected a resource-limit refusal, got {other:?}"),
     }
@@ -1773,7 +1781,13 @@ fn a_blob_over_the_limit_is_refused() {
         max_blob_bytes: 1024,
         ..Limits::default()
     };
-    match decode_with(r.path(), &Options::default(), &limits, &Storage::Memory) {
+    match decode_with(
+        r.path(),
+        &Options::default(),
+        &limits,
+        &Storage::Memory,
+        None,
+    ) {
         Err(crate::Error::ResourceLimit { .. }) => {}
         other => panic!("expected a resource-limit refusal, got {other:?}"),
     }
@@ -1798,6 +1812,7 @@ fn a_deep_tree_is_refused_by_depth_but_a_shallower_one_decodes() {
         &Options::default(),
         &limits,
         &Storage::Memory,
+        None,
     ) {
         Err(crate::Error::ResourceLimit { .. }) => {}
         other => panic!("expected a resource-limit refusal, got {other:?}"),
@@ -1811,6 +1826,7 @@ fn a_deep_tree_is_refused_by_depth_but_a_shallower_one_decodes() {
         &Options::default(),
         &limits,
         &Storage::Memory,
+        None,
     )
     .expect("40 levels is within the injected 50-level ceiling");
     assert_eq!(ir.atoms.len(), 1);
@@ -1836,7 +1852,13 @@ fn a_path_over_the_limit_is_refused() {
         max_path_bytes: 100,
         ..Limits::default()
     };
-    match decode_with(r.path(), &Options::default(), &limits, &Storage::Memory) {
+    match decode_with(
+        r.path(),
+        &Options::default(),
+        &limits,
+        &Storage::Memory,
+        None,
+    ) {
         Err(crate::Error::ResourceLimit { .. }) => {}
         other => panic!("expected a resource-limit refusal, got {other:?}"),
     }
@@ -1857,7 +1879,13 @@ fn the_commit_cap_refuses_when_exceeded() {
         max_commits: 2,
         ..Limits::default()
     };
-    match decode_with(r.path(), &Options::default(), &limits, &Storage::Memory) {
+    match decode_with(
+        r.path(),
+        &Options::default(),
+        &limits,
+        &Storage::Memory,
+        None,
+    ) {
         Err(crate::Error::ResourceLimit { .. }) => {}
         other => panic!("expected a resource-limit refusal, got {other:?}"),
     }
@@ -2578,6 +2606,10 @@ fn no_drop_or_flag_text_carries_an_internal_reference() {
     // Every record `loss_boundary` can produce, forced on at once (a fixture cannot reach all of them).
     let mut namespaces = std::collections::BTreeMap::new();
     namespaces.insert("refs/remotes", 2u64);
+    // RFC 022 D-5a: the three time/offset/encoding drops no longer come from `loss_boundary` itself —
+    // they are pushed separately, through `push_time_count_drops`/`add_drop` — so this test builds a
+    // builder, pushes both halves exactly as `decode_with` now does, and checks the whole, combined
+    // `LossBoundary` that `finish` would assemble.
     let counts = super::ParseCounts {
         unparseable_times: 1,
         unparseable_offsets: 1,
@@ -2587,13 +2619,28 @@ fn no_drop_or_flag_text_carries_an_internal_reference() {
         super::DroppedOnlyCommits::Counted(3),
         super::DroppedOnlyCommits::Unavailable,
     ] {
-        let lb = super::loss_boundary(&namespaces, only, 1, 1, counts, 1);
+        let mut b = IrBuilder::new(ImportProvenance {
+            source: SourceIdentity {
+                kind: SourceKind::Git,
+                repo_id: Vec::new(),
+                atom_id: Vec::new(),
+                signatures: Vec::new(),
+                extras: Vec::new(),
+            },
+            brygge_version: "0".into(),
+            decoder: "brygge-decode-git".into(),
+            decoder_version: "0".into(),
+            params: std::collections::BTreeMap::new(),
+        });
+        b.set_loss(super::loss_boundary(&namespaces, only, 1, 1, 1));
+        super::push_time_count_drops(&mut b, counts);
+        let ir = b.finish().unwrap();
         assert!(
-            lb.dropped.len() >= 9,
+            ir.loss.dropped.len() >= 9,
             "expected every record: {:?}",
-            lb.dropped
+            ir.loss.dropped
         );
-        for d in &lb.dropped {
+        for d in &ir.loss.dropped {
             for text in [&d.what, &d.reason] {
                 assert!(
                     has_internal_reference(text).is_none(),

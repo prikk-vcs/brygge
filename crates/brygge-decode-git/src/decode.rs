@@ -20,6 +20,7 @@ use brygge_ir::model::{
     LossBoundary, LossClass, MetadataClaims, PathOp, RefKind, RefRecord, Signature, SourceIdentity,
     SourceKind, Text, Time,
 };
+use brygge_ir::progress::{Phase, Sink};
 use brygge_ir::status::{Derivation, DerivationKind, EpistemicStatus};
 
 use crate::{Error, Options, decoder_version, floor, open};
@@ -152,7 +153,24 @@ pub fn decode(path: &Path, opts: &Options) -> Result<Ir, Error> {
 /// As [`decode`], plus [`Error::Ir`] wrapping [`brygge_ir::Error::Io`] if `storage` is
 /// `Storage::Spill` and the spill file could not be created or written.
 pub fn decode_with_storage(path: &Path, opts: &Options, storage: &Storage) -> Result<Ir, Error> {
-    decode_with(path, opts, &Limits::default(), storage)
+    decode_with(path, opts, &Limits::default(), storage, None)
+}
+
+/// [`decode_with_storage`], additionally reporting progress to `sink` as the main commit loop runs (RFC
+/// 022 D-5a): one [`brygge_ir::progress::Tick`] (`Phase::Commits`) per commit, against the exact total
+/// (the full parent-first walk this decoder already needs for `order`). [`decode`] and
+/// [`decode_with_storage`] call the very same private body with no sink at all — not merely a sink that
+/// does nothing — so a caller with no progress sink takes exactly today's compiled path.
+///
+/// # Errors
+/// As [`decode_with_storage`].
+pub fn decode_with_progress(
+    path: &Path,
+    opts: &Options,
+    storage: &Storage,
+    sink: Sink,
+) -> Result<Ir, Error> {
+    decode_with(path, opts, &Limits::default(), storage, Some(sink))
 }
 
 pub(crate) fn decode_with(
@@ -160,6 +178,7 @@ pub(crate) fn decode_with(
     opts: &Options,
     limits: &Limits,
     storage: &Storage,
+    progress: Option<Sink>,
 ) -> Result<Ir, Error> {
     for prefix in &opts.carry_extra_namespaces {
         if !prefix.ends_with('/') {
@@ -255,12 +274,18 @@ pub(crate) fn decode_with(
     };
 
     let mut builder = IrBuilder::with_storage(provenance, storage).map_err(Error::Ir)?;
+    if let Some(sink) = progress {
+        builder.set_progress(sink);
+    }
     let mut sha_to_atom: HashMap<ObjectId, AtomId> = HashMap::new();
     // RFC 010 increment 5: know each root tree's uses up front, so a snapshot is dropped after its last one.
     let mut snap_cache = SnapshotCache::new(count_snapshot_uses(&repo, &order, &parents));
     let mut time_counts = ParseCounts::default();
 
-    for id in &order {
+    // RFC 022 D-5a: the commit loop's own total is exact and already in hand (`order`, the parent-first
+    // walk above) — no extra pass is needed to know it.
+    let commit_total = u64::try_from(order.len()).unwrap_or(u64::MAX);
+    for (commit_idx, id) in order.iter().enumerate() {
         let commit = find_verified_object(&repo, *id)?
             .try_into_commit()
             .map_err(read_err)?;
@@ -321,6 +346,11 @@ pub(crate) fn decode_with(
             status: EpistemicStatus::Stated,
         })?;
         sha_to_atom.insert(*id, atom_id);
+        builder.progress(
+            Phase::Commits,
+            u64::try_from(commit_idx + 1).unwrap_or(u64::MAX),
+            Some(commit_total),
+        );
     }
 
     // Refs, the dropped-namespace loss records, and annotated-tag identity preservation (OQ-B).
@@ -399,15 +429,73 @@ pub(crate) fn decode_with(
     time_counts.unparseable_times += tagger_time_counts.unparseable_times;
     time_counts.unparseable_offsets += tagger_time_counts.unparseable_offsets;
 
+    // RFC 022 D-5a: `set_loss` first, with only the drops this decoder can decide only once the refs loop
+    // just above has finished (`non_commit_refs`, `dropped_namespace_counts`) or that were already known
+    // before the commit loop even started (`symbolic_ref_count`, `nested_tag_objects`, both from
+    // `scan_refs`, and the three always-present representation drops). `time_counts` is deliberately not
+    // among them: it is the commit loop's own running count (built up, one commit at a time, by
+    // `build_metadata` inside the loop above), so it is recorded through `add_drop` instead, right below
+    // — never through this `set_loss` call, which would otherwise duplicate it (`add_drop`'s own doc
+    // comment). `add_drop` is called after `set_loss` here precisely so that ordering is safe regardless:
+    // `IrBuilder::finish`'s canonical sort of the drop list is a pure function of each record's own
+    // content, never of insertion order (review 098 Q2), so this split changes nothing about the final,
+    // byte-identical artifact.
     builder.set_loss(loss_boundary(
         &dropped_namespace_counts,
         dropped_only_commits,
         non_commit_refs,
         symbolic_ref_count,
-        time_counts,
         nested_tag_objects,
     ));
+    push_time_count_drops(&mut builder, time_counts);
     builder.finish().map_err(Error::Ir)
+}
+
+/// The three drop records the commit loop's own running [`ParseCounts`] decides (RFC 022 D-5a): each
+/// omitted when its count is zero, exactly as [`loss_boundary`] always omitted it. Split out of
+/// [`loss_boundary`] so these three can go through [`IrBuilder::add_drop`] instead of the one wholesale
+/// [`IrBuilder::set_loss`] call, with wording byte-for-byte unchanged from before this split.
+fn push_time_count_drops(builder: &mut IrBuilder, time_counts: ParseCounts) {
+    if time_counts.unparseable_times > 0 {
+        builder.add_drop(DropRecord {
+            class: LossClass::Other,
+            what: format!(
+                "unparseable author/committer/tagger times ({})",
+                time_counts.unparseable_times
+            ),
+            reason: "the source's time field could not be parsed; the claim is absent rather than \
+                     fabricated"
+                .to_string(),
+            step: None,
+        });
+    }
+    if time_counts.unparseable_offsets > 0 {
+        builder.add_drop(DropRecord {
+            class: LossClass::Other,
+            what: format!(
+                "unparseable author/committer/tagger timezone offsets ({})",
+                time_counts.unparseable_offsets
+            ),
+            reason: "the source's timezone offset could not be parsed strictly (`+HHMM`/`-HHMM`); \
+                     the time is carried without an offset rather than a fabricated or salvaged one"
+                .to_string(),
+            step: None,
+        });
+    }
+    if time_counts.undecodable_encodings > 0 {
+        builder.add_drop(DropRecord {
+            class: LossClass::Other,
+            what: format!(
+                "undecodable encoding headers ({})",
+                time_counts.undecodable_encodings
+            ),
+            reason:
+                "the commit's declared `encoding` header value was not valid UTF-8, so it is not \
+                     carried on the message's `Text.encoding`"
+                    .to_string(),
+            step: None,
+        });
+    }
 }
 
 /// The result of sizing the "commits reachable only from dropped refs" loss record (CR-05).
@@ -1306,18 +1394,18 @@ fn signatures_and_extras(
 }
 
 /// The Git loss boundary (RFC 004 D-5): the representation-class drops, every one class-stated, plus
-/// symbolic refs skipped (CR-16), any author/committer/tagger time or timezone offset that failed to
-/// parse (CR-16, batch-2 handoff §1.4), any undecodable `encoding` header (review 011 R-3b), commits
-/// reachable only from a dropped ref namespace (CR-05), refs that peel to a tree or blob rather than a
-/// commit (CR-06), and any intermediate tag object in a tag-of-a-tag chain (batch-2 handoff §1.1, review
-/// 011 R-2) — recorded, never silently omitted (`PR-9`). An annotated tag's own tagger/time/message is
-/// no longer dropped (batch-2 handoff §1.6): it is carried in the ref's `annotation`.
+/// symbolic refs skipped (CR-16), commits reachable only from a dropped ref namespace (CR-05), refs that
+/// peel to a tree or blob rather than a commit (CR-06), and any intermediate tag object in a tag-of-a-tag
+/// chain (batch-2 handoff §1.1, review 011 R-2) — recorded, never silently omitted (`PR-9`). An annotated
+/// tag's own tagger/time/message is no longer dropped (batch-2 handoff §1.6): it is carried in the ref's
+/// `annotation`. RFC 022 D-5a: the three drops the commit loop's own running time/offset/encoding counts
+/// decide are no longer built here — see [`push_time_count_drops`], called separately through
+/// [`IrBuilder::add_drop`].
 fn loss_boundary(
     dropped_namespace_counts: &BTreeMap<&'static str, u64>,
     dropped_only_commits: DroppedOnlyCommits,
     non_commit_refs: u64,
     symbolic_refs: u64,
-    time_counts: ParseCounts,
     nested_tag_objects: u64,
 ) -> LossBoundary {
     let mut dropped = vec![
@@ -1386,46 +1474,6 @@ fn loss_boundary(
             reason:
                 "an alias to another ref; the IR has no alias concept; the target ref is carried \
                      on its own"
-                    .to_string(),
-            step: None,
-        });
-    }
-    if time_counts.unparseable_times > 0 {
-        dropped.push(DropRecord {
-            class: LossClass::Other,
-            what: format!(
-                "unparseable author/committer/tagger times ({})",
-                time_counts.unparseable_times
-            ),
-            reason: "the source's time field could not be parsed; the claim is absent rather than \
-                     fabricated"
-                .to_string(),
-            step: None,
-        });
-    }
-    if time_counts.unparseable_offsets > 0 {
-        dropped.push(DropRecord {
-            class: LossClass::Other,
-            what: format!(
-                "unparseable author/committer/tagger timezone offsets ({})",
-                time_counts.unparseable_offsets
-            ),
-            reason: "the source's timezone offset could not be parsed strictly (`+HHMM`/`-HHMM`); \
-                     the time is carried without an offset rather than a fabricated or salvaged one"
-                .to_string(),
-            step: None,
-        });
-    }
-    if time_counts.undecodable_encodings > 0 {
-        dropped.push(DropRecord {
-            class: LossClass::Other,
-            what: format!(
-                "undecodable encoding headers ({})",
-                time_counts.undecodable_encodings
-            ),
-            reason:
-                "the commit's declared `encoding` header value was not valid UTF-8, so it is not \
-                     carried on the message's `Text.encoding`"
                     .to_string(),
             step: None,
         });
