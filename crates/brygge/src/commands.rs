@@ -1816,7 +1816,18 @@ fn run_against_source(ir1: &Ir, repo: &Path, storage: &brygge_ir::Storage) -> Ag
     // RFC 015 D-4: the re-derived `ir2` spills too, as `decode`'s own always-spill does — `ir1 == &ir2`
     // only ever compares blob id sets either way, never bytes, so which backing either side uses can
     // never change the verdict.
-    let ir2 = match decode_source(kind, repo, &opts, storage, None) {
+    //
+    // RFC 022 D-5a, F-3: this re-decode already goes through `decode_source`, which already supports a
+    // progress sink — the same one-terminal-check-before-the-phase rule `run_decode` itself follows.
+    // Nothing in this function writes to stderr itself (its caller does, from the outcome returned
+    // below), so the line is cleared here, right after the decode, with no further clearing needed.
+    let is_terminal = std::io::stderr().is_terminal();
+    let progress_sink = is_terminal.then(|| crate::progress::decode_sink("check"));
+    let result = decode_source(kind, repo, &opts, storage, progress_sink);
+    if is_terminal {
+        crate::progress::clear_progress_line();
+    }
+    let ir2 = match result {
         Ok(ir) => ir,
         Err((_, msg)) => {
             return AgainstSourceOutcome::NotChecked(format!("cannot re-decode source: {msg}"));
