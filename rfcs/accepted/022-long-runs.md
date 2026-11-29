@@ -13,6 +13,17 @@ a fork bomb that hung the owner's machine twice. D-1's watchdog is therefore sta
 **How the work runs safely** is in HANDOFF §7a: spawning code is proven in CI first on a `prove/<batch>` branch;
 every local test run goes through `tools/contained-test.sh`; CI checks every self re-run against a reviewed list;
 every CI job has a timeout. Batch **W0a** puts those safeguards in place before W0 resumes.
+
+**Refinement D-5a (2026-11-29, review 215): how progress reaches the line.**
+- **A new, additive module, `brygge_ir::progress`:** `Tick` and `Phase`, both `#[non_exhaustive]`, and `Sink`.
+- **The builder combines the counts:** `IrBuilder::set_progress` and `IrBuilder::progress`. Drops are recorded as
+  they are decided (`IrBuilder::add_drop`); the few that are known only at the end stay there.
+- **Each decoder gains `decode_with_progress`.** Today's functions are unchanged, so no existing API changes shape.
+- **The CLI builds a sink only when stderr is a terminal.**
+- **The line says `(so far: N dropped, M flagged)`,** because some drops are known only at the end; the final report
+  stays the authority.
+- **The line uses no escape codes:** it is rewritten with `\r`, padded with spaces, and kept within 79 columns.
+- **The watchdog** starts its sentence on a new line when its stderr is a terminal.
 Proposed (2026-11-27) by the architect. It follows the owner's rulings of
 2026-11-26 and 2026-11-27:
 - 0.11.0's theme (198);
