@@ -177,7 +177,14 @@ fn matching_result(base: &Baseline) -> (Ir, Vec<GitRef>) {
 }
 
 fn run(base: &Baseline, result: &Ir, refs: &[GitRef]) -> Comparison {
-    compare_git_target(&base.artifact, &DIGEST, result, refs, "refs/heads/main")
+    compare_git_target(
+        &base.artifact,
+        &DIGEST,
+        result,
+        refs,
+        "refs/heads/main",
+        None,
+    )
 }
 
 #[test]
@@ -209,7 +216,7 @@ fn two_artifact_atoms_sharing_one_source_id_are_not_checked() {
     let first = builder.add_atom(draft(Vec::new())).unwrap();
     builder.add_atom(draft(vec![first])).unwrap();
     let artifact = builder.finish().unwrap();
-    match compare_git_target(&artifact, &DIGEST, &artifact, &[], "refs/heads/main") {
+    match compare_git_target(&artifact, &DIGEST, &artifact, &[], "refs/heads/main", None) {
         Comparison::NotChecked(reason) => {
             assert!(reason.contains("share one source id"), "{reason}");
         }
@@ -670,6 +677,29 @@ fn a_dead_line_with_a_matching_commit_corresponds() {
     }
 }
 
+/// RFC 022 D-5a, F-3: `compare_git_target`'s own `on_progress` sees exactly one `(done, total)` call per
+/// artifact atom, in order, `total` fixed at `ir.atoms.len()` throughout — proven over the two-atom
+/// (live and dead-line) baseline above, a `Corresponds` run so the whole comparison actually runs.
+#[test]
+fn compare_git_target_reports_one_call_per_atom_in_order() {
+    let base = baseline_with_a_dead_line();
+    let (result, refs) = result_with_a_dead_line(&base, true);
+    let mut calls: Vec<(u64, u64)> = Vec::new();
+    let mut on_progress = |done: u64, total: u64| calls.push((done, total));
+    match compare_git_target(
+        &base.artifact,
+        &DIGEST,
+        &result,
+        &refs,
+        "refs/heads/main",
+        Some(&mut on_progress),
+    ) {
+        Comparison::Corresponds => {}
+        other => panic!("expected Corresponds, got {other:?}"),
+    }
+    assert_eq!(calls, vec![(1, 2), (2, 2)]);
+}
+
 /// The other half of F-1: a *wrong* tree on the dead line's own commit must be caught, exactly as it
 /// would be for a live one — this is the gap `e1e4c0e`'s exemption approach left open.
 #[test]
@@ -915,7 +945,7 @@ fn a_different_parent_is_caught() {
             target: GitRefTarget::Symbolic("refs/heads/main".to_string()),
         },
     ];
-    match compare_git_target(&artifact, &digest, &result, &refs, "refs/heads/main") {
+    match compare_git_target(&artifact, &digest, &result, &refs, "refs/heads/main", None) {
         Comparison::DoesNotCorrespond(diffs) => {
             let expected = format!(
                 "source {} (commit {}): parents differ",
@@ -1204,7 +1234,14 @@ fn a_shared_parent_used_as_both_first_and_merge_survives_to_its_linear_child() {
             target: GitRefTarget::Symbolic("refs/heads/merge-side".to_string()),
         },
     ];
-    match compare_git_target(&artifact, &digest, &result, &refs, "refs/heads/merge-side") {
+    match compare_git_target(
+        &artifact,
+        &digest,
+        &result,
+        &refs,
+        "refs/heads/merge-side",
+        None,
+    ) {
         Comparison::Corresponds => {}
         other => panic!(
             "expected Corresponds (the eviction bug would wrongly report z_linear's tree as missing \

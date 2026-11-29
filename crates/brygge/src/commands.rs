@@ -2248,8 +2248,16 @@ fn run_against_target(
         }
     };
     let default_branch_ref = format!("refs/heads/{}", encode_git::choose_default_branch(ir).name);
-    match encode_git::compare_git_target(ir, digest, &result_ir, &result_refs, &default_branch_ref)
-    {
+    // RFC 022 D-5a, F-3 wires progress into `encode git`'s own in-process check only (real_encode_git_check,
+    // above); `verify --against-target` is a separate command this batch does not touch.
+    match encode_git::compare_git_target(
+        ir,
+        digest,
+        &result_ir,
+        &result_refs,
+        &default_branch_ref,
+        None,
+    ) {
         encode_git::Comparison::Corresponds => AgainstTargetOutcome::Corresponds,
         encode_git::Comparison::DoesNotCorrespond(diffs) => {
             AgainstTargetOutcome::DoesNotCorrespond(diffs)
@@ -3178,7 +3186,16 @@ fn real_encode_git_check(
         cvs_floor: 0,
     };
     let storage = brygge_ir::Storage::Spill(spill_dir.clone());
-    let result = decode_source(SourceKind::Git, partial, &opts, &storage, None);
+    // RFC 022 D-5a, F-3: one terminal check, reused below for the comparison too — both are part of
+    // this one check phase, run in the same process, with no intervening stderr output between them.
+    let is_terminal = std::io::stderr().is_terminal();
+    let progress_sink = is_terminal.then(|| crate::progress::decode_sink("check"));
+    let result = decode_source(SourceKind::Git, partial, &opts, &storage, progress_sink);
+    // D-5a §6: cleared before the comparison's own line starts (a fresh `Printer`, so the previous
+    // line's width is not carried over) and before `fs::remove_dir_all`'s own (silent) work below.
+    if is_terminal {
+        crate::progress::clear_progress_line();
+    }
     let _ = std::fs::remove_dir_all(&spill_dir);
     guard.release(&spill_dir);
     let result_ir = match result {
@@ -3189,7 +3206,35 @@ fn real_encode_git_check(
             ));
         }
     };
-    encode_git::compare_git_target(ir, digest, &result_ir, &result_refs, default_branch_ref)
+    let mut compare_progress =
+        is_terminal.then(|| crate::progress::plain_sink("check: comparing atom ", " atoms"));
+    let comparison = match &mut compare_progress {
+        Some(sink) => {
+            let mut cb = |done: u64, total: u64| sink(done, Some(total));
+            encode_git::compare_git_target(
+                ir,
+                digest,
+                &result_ir,
+                &result_refs,
+                default_branch_ref,
+                Some(&mut cb),
+            )
+        }
+        None => encode_git::compare_git_target(
+            ir,
+            digest,
+            &result_ir,
+            &result_refs,
+            default_branch_ref,
+            None,
+        ),
+    };
+    // D-5a §6: cleared before any of this function's three outcomes reaches its own caller, which may
+    // write to stderr immediately (e.g. `DoesNotCorrespond`'s diff lines) with no clearing of its own.
+    if is_terminal {
+        crate::progress::clear_progress_line();
+    }
+    comparison
 }
 
 fn encode_git_check_spill_dir() -> std::io::Result<PathBuf> {

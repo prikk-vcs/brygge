@@ -201,7 +201,21 @@ impl<'a> Side<'a> {
 /// Compares atoms (RFC 019 D-6 §2's "matching" and per-matched-pair rows), producing both sides' tree
 /// states in lockstep (one atom per side per round) so a matched pair is compared, and its states freed,
 /// as soon as both are ready — never holding a side's whole history of states at once.
-fn compare_atoms(ir: &Ir, result: &Ir, digest_hex: &str, diffs: &mut Vec<String>) {
+///
+/// `on_progress` (RFC 022 D-5a, F-3), when given, is called once per `ir.atoms` entry, as `(done,
+/// total)` with `total == ir.atoms.len()` — the matching pass just below walks `result.atoms`, not
+/// `ir.atoms`, so progress is reported from the lockstep loop that follows instead, over `a_side`
+/// (`ir`'s own side), the pass that actually drives the per-atom comparison this function exists for. A
+/// plain callback, not a [`brygge_ir::progress::Sink`]: this module is isolated to `brygge_ir` and `std`
+/// alone, and this phase is not decoder-driven anyway — `commands.rs` builds the real callback and hands
+/// it in, already built.
+fn compare_atoms(
+    ir: &Ir,
+    result: &Ir,
+    digest_hex: &str,
+    diffs: &mut Vec<String>,
+    mut on_progress: Option<&mut dyn FnMut(u64, u64)>,
+) {
     let mut artifact_to_result: HashMap<AtomId, AtomId> = HashMap::new();
     let mut result_to_artifact: HashMap<AtomId, AtomId> = HashMap::new();
 
@@ -276,11 +290,15 @@ fn compare_atoms(ir: &Ir, result: &Ir, digest_hex: &str, diffs: &mut Vec<String>
         }
     }
 
+    let total_atoms = ir.atoms.len() as u64;
     let mut a_side = Side::new(&ir.atoms);
     let mut r_side = Side::new(&result.atoms);
     while !a_side.done() || !r_side.done() {
         if !a_side.done() {
             a_side.produce(&artifact_to_result);
+            if let Some(cb) = &mut on_progress {
+                cb(a_side.next as u64, total_atoms);
+            }
         }
         if !r_side.done() {
             r_side.produce(&result_to_artifact);
@@ -665,6 +683,7 @@ pub(crate) fn compare_git_target(
     result: &Ir,
     result_refs: &[GitRef],
     default_branch_ref: &str,
+    on_progress: Option<&mut dyn FnMut(u64, u64)>,
 ) -> Comparison {
     let mut seen: HashMap<&[u8], &ChangeAtom> = HashMap::new();
     for atom in &ir.atoms {
@@ -685,7 +704,7 @@ pub(crate) fn compare_git_target(
 
     let digest_hex = trailers::to_hex(digest);
     let mut diffs = Vec::new();
-    compare_atoms(ir, result, &digest_hex, &mut diffs);
+    compare_atoms(ir, result, &digest_hex, &mut diffs, on_progress);
 
     // `artifact_to_result` is rebuilt here (cheaply, from the trailers already parsed once above) for
     // `compare_refs`'s own ref-target check — kept local to each function rather than threaded through,
