@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -11,6 +12,9 @@ use brygge_ir::model::{Content, PathOp};
 use brygge_ir::status::EpistemicStatus;
 
 use super::decode as decode_unchecked;
+use super::{BRANCH_REVISIONS_LABEL, BranchStats, UNNAMED_REVISIONS_LABEL, VENDOR_REVISIONS_LABEL};
+use crate::rcs::{RcsFile, RevNum};
+use crate::scan::CvsFile;
 
 /// `decode`, plus the artifact-text check on every result: every fixture in this file is scanned.
 fn decode(source: &Source, opts: &Options) -> Result<brygge_ir::Ir, crate::Error> {
@@ -1128,4 +1132,87 @@ desc\n@@\n\n\n\
     );
     // (the scan itself ran inside `decode`)
     assert_no_internal_references(&ir);
+}
+
+// ---- BranchStats::count_excluded / records label consistency (RFC 022 D-6a §3, review 222) --------
+
+fn stats_file(symbols: &[(&str, &[u32])]) -> CvsFile {
+    CvsFile {
+        path: "a.c".to_string(),
+        rcs: RcsFile {
+            head: RevNum(vec![1, 1]),
+            symbols: symbols
+                .iter()
+                .map(|(n, r)| (n.to_string(), RevNum(r.to_vec())))
+                .collect(),
+            expand: None,
+            branch: None,
+            revisions: BTreeMap::new(),
+        },
+    }
+}
+
+/// For every kind `count_excluded` can decide, its returned label — when `Some` — names exactly one
+/// record `records(mode)` builds, and that label is `None` for a kind decided before the per-file loop
+/// (review 222's correction to the original handoff).
+#[test]
+fn count_excludeds_label_matches_exactly_one_record_without_reconstruct_refs() {
+    let mut stats = BranchStats::default();
+    let f = stats_file(&[("DEV", &[1, 2, 0, 2])]);
+    let num = RevNum(vec![1, 2, 2, 1]);
+    let label = stats.count_excluded(&f, &num, false);
+    assert_eq!(label, Some(BRANCH_REVISIONS_LABEL));
+    let records = stats.records(false);
+    let matches = records
+        .iter()
+        .filter(|r| r.what.contains(label.unwrap()))
+        .count();
+    assert_eq!(matches, 1, "{records:?}");
+}
+
+#[test]
+fn count_excludeds_label_matches_exactly_one_record_unnamed_branch() {
+    let mut stats = BranchStats::default();
+    let f = stats_file(&[]);
+    let num = RevNum(vec![1, 2, 1]);
+    let label = stats.count_excluded(&f, &num, true);
+    assert_eq!(label, Some(UNNAMED_REVISIONS_LABEL));
+    let records = stats.records(true);
+    let matches = records
+        .iter()
+        .filter(|r| r.what.contains(label.unwrap()))
+        .count();
+    assert_eq!(matches, 1, "{records:?}");
+}
+
+#[test]
+fn count_excludeds_label_matches_exactly_one_record_vendor_branch() {
+    let mut stats = BranchStats::default();
+    let f = stats_file(&[("VENDOR", &[1, 1, 1])]);
+    let num = RevNum(vec![1, 1, 1, 1]);
+    let label = stats.count_excluded(&f, &num, true);
+    assert_eq!(label, Some(VENDOR_REVISIONS_LABEL));
+    let records = stats.records(true);
+    let matches = records
+        .iter()
+        .filter(|r| r.what.contains(label.unwrap()))
+        .count();
+    assert_eq!(matches, 1, "{records:?}");
+}
+
+#[test]
+fn count_excludeds_is_none_for_a_blocked_or_missing_point_branch() {
+    // Blocked: a magic-branch symbol whose name is already in `stats.blocked` — its record's existence
+    // is decided before the per-file loop (branch discovery), not by this call.
+    let mut blocked_stats = BranchStats::default();
+    blocked_stats.blocked.insert("DEV".to_string());
+    let f = stats_file(&[("DEV", &[1, 2, 0, 2])]);
+    let num = RevNum(vec![1, 2, 2, 1]);
+    assert_eq!(blocked_stats.count_excluded(&f, &num, true), None);
+
+    // Missing branch point: a magic-branch symbol not in `blocked` at all — its record is also decided
+    // before the loop (`missing_point_files`, from branch discovery).
+    let mut missing_point_stats = BranchStats::default();
+    let f2 = stats_file(&[("OTHER", &[1, 2, 0, 2])]);
+    assert_eq!(missing_point_stats.count_excluded(&f2, &num, true), None);
 }

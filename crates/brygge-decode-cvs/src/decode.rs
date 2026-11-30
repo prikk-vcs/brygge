@@ -24,16 +24,23 @@ use crate::mainline;
 use crate::rcs::{RcsFile, RevNum};
 use crate::{DECODER, Error, Options, Source, decoder_version, floor, scan, symbols};
 
-/// RFC 022 D-6a §3: the label for [`BranchStats::records`]'s "parent line not imported" drop — the CVS
-/// form with two numbers, `format!("{BLOCKED_LABEL} ({b} branches, {r} revisions)")`. Noted once through
-/// [`IrBuilder::note_loss`] the first time the per-file loop's `stats.count_excluded` call grows
-/// `BranchStats::blocked_revisions` for the current revision. Byte-identical to the record's own `what`
-/// without its trailing counts.
-const BLOCKED_LABEL: &str = "CVS branches whose parent line is not imported";
-/// RFC 022 D-6a §3: as [`BLOCKED_LABEL`], for vendor-branch revisions after the vendor branch was
-/// cleared — a counted kind, one number.
+/// RFC 022 D-6a §3, corrected by review 222: the label for [`BranchStats::what`]'s "branch revisions not
+/// imported" drop (without `--reconstruct-refs`) — decided inside the per-file loop, since every
+/// excluded revision in this mode is counted there. Noted once through
+/// [`IrBuilder::note_loss`], returned from [`BranchStats::count_excluded`]. Byte-identical to the
+/// record's own `what` without its trailing counts.
+const BRANCH_REVISIONS_LABEL: &str = "CVS branch revisions not imported";
+/// RFC 022 D-6a §3, corrected by review 222: as [`BRANCH_REVISIONS_LABEL`], for revisions on an unnamed
+/// branch (with `--reconstruct-refs`) — decided inside the per-file loop, the same as the vendor kind.
+const UNNAMED_REVISIONS_LABEL: &str = "CVS branch revisions on unnamed branches not imported";
+/// RFC 022 D-6a §3: as [`BRANCH_REVISIONS_LABEL`], for vendor-branch revisions after the vendor branch
+/// was cleared — a counted kind, one number, decided inside the per-file loop.
 const VENDOR_REVISIONS_LABEL: &str =
     "CVS vendor-branch revisions after the vendor branch was cleared";
+// RFC 022 D-6a §3, review 222: the "parent line not imported" (blocked) and "missing branch point"
+// kinds are decided **before** the per-file loop (branch discovery, `branches::resolve`) — their
+// records exist independently of anything this loop counts, so they get no note. No label constant for
+// either; `BranchStats::records` keeps their literal text, exactly as at `a6b4fd5`.
 
 /// The IR mode for a CVS file (CVS/RCS carries no Unix exec bit; binary `-kb` is content, not mode).
 const MODE_REGULAR: u32 = 0o100_644;
@@ -240,16 +247,8 @@ fn decode_with(
                     Some(name) => branch_revs.entry(name.clone()).or_default().push(fr),
                     None => filerevs.push(fr),
                 }
-            } else {
-                let blocked_before = stats.blocked_revisions;
-                let vendor_before = stats.vendor_revisions;
-                stats.count_excluded(f, num, opts.reconstruct_refs);
-                if stats.blocked_revisions > blocked_before {
-                    builder.note_loss(BLOCKED_LABEL);
-                }
-                if stats.vendor_revisions > vendor_before {
-                    builder.note_loss(VENDOR_REVISIONS_LABEL);
-                }
+            } else if let Some(label) = stats.count_excluded(f, num, opts.reconstruct_refs) {
+                builder.note_loss(label);
             }
         }
         builder.progress(
@@ -557,8 +556,17 @@ struct BranchStats {
 }
 
 impl BranchStats {
-    /// Count one branch revision that is not imported.
-    fn count_excluded(&mut self, f: &scan::CvsFile, num: &RevNum, reconstruct_refs: bool) {
+    /// Count one branch revision that is not imported. Returns the RFC 022 D-6a §3 label of the kind
+    /// just counted — `Some` for a kind this call fully decides (review 222: without
+    /// `--reconstruct-refs`, every excluded revision; with it, the unnamed and vendor kinds); `None` for
+    /// the blocked and missing-point kinds, whose record's existence is decided before this loop even
+    /// starts (branch discovery, `branches::resolve`), not by anything counted here.
+    fn count_excluded(
+        &mut self,
+        f: &scan::CvsFile,
+        num: &RevNum,
+        reconstruct_refs: bool,
+    ) -> Option<&'static str> {
         self.excluded_revisions += 1;
         let branch_id = mainline::branch_of(num);
         let symbol = mainline::branch_symbol(&f.rcs, &branch_id);
@@ -569,19 +577,27 @@ impl BranchStats {
                 }
                 None => self.unnamed_revisions += 1,
             }
-            return;
+            return Some(BRANCH_REVISIONS_LABEL);
         }
         match symbol {
             Some(mainline::BranchSymbol::Magic(n)) if self.blocked.contains(n) => {
                 // a symbol whose parent line is not imported: none of its revisions is imported
                 self.blocked_revisions += 1;
+                None
             }
             Some(mainline::BranchSymbol::Magic(_)) => {
                 // cut from the main line, but the branch point does not exist: the file left the branch
                 self.missing_point_revisions += 1;
+                None
             }
-            Some(mainline::BranchSymbol::Literal(_)) => self.vendor_revisions += 1,
-            None => self.unnamed_revisions += 1,
+            Some(mainline::BranchSymbol::Literal(_)) => {
+                self.vendor_revisions += 1;
+                Some(VENDOR_REVISIONS_LABEL)
+            }
+            None => {
+                self.unnamed_revisions += 1;
+                Some(UNNAMED_REVISIONS_LABEL)
+            }
         }
     }
 
@@ -602,17 +618,14 @@ impl BranchStats {
         }
         if self.unnamed_revisions > 0 {
             out.push(rec(
-                format!(
-                    "CVS branch revisions on unnamed branches not imported ({})",
-                    self.unnamed_revisions
-                ),
+                format!("{UNNAMED_REVISIONS_LABEL} ({})", self.unnamed_revisions),
                 "a branch with no symbol has no name to identify it across files; keep the source repository",
             ));
         }
         if !self.blocked.is_empty() {
             out.push(rec(
                 format!(
-                    "{BLOCKED_LABEL} ({} branches, {} revisions)",
+                    "CVS branches whose parent line is not imported ({} branches, {} revisions)",
                     self.blocked.len(),
                     self.blocked_revisions
                 ),
@@ -647,10 +660,10 @@ impl BranchStats {
         let m = self.named.len();
         if self.unnamed_revisions > 0 {
             format!(
-                "CVS branch revisions not imported ({n} revision(s) on {m} named branch(es) and unnamed branch revisions)"
+                "{BRANCH_REVISIONS_LABEL} ({n} revision(s) on {m} named branch(es) and unnamed branch revisions)"
             )
         } else {
-            format!("CVS branch revisions not imported ({n} revision(s) on {m} branch(es))")
+            format!("{BRANCH_REVISIONS_LABEL} ({n} revision(s) on {m} branch(es))")
         }
     }
 }
