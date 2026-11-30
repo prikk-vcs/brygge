@@ -24,6 +24,22 @@ every CI job has a timeout. Batch **W0a** puts those safeguards in place before 
   stays the authority.
 - **The line uses no escape codes:** it is rewritten with `\r`, padded with spaces, and kept within 79 columns.
 - **The watchdog** starts its sentence on a new line when its stderr is a terminal.
+
+**Refinement D-6a (owner-confirmed, 2026-11-30, reviews 216, 219 and 221): losses while the run goes, as notes,
+not counts.**
+- **Why not counts:** drop records are aggregates, whose counts are final only at the end, and some kinds have no
+  count at all. A running "N dropped" would either read 0 or disagree with the report, so D-6's running counts and
+  D-5a's `(so far: …)` are withdrawn.
+- **Instead, a note, once per kind:** the first time `decode` decides, inside a loop that reports progress, a loss
+  that depends on this history, the terminal shows one line:
+  `note: loss boundary: <label> (details in the final report)`.
+  - **The label** is a constant in the code. The record is built from it, so the report's entry always contains it
+    word for word, and the artifact is unchanged.
+  - **No repository data** ever appears in a note.
+  - **Not noted:** losses fixed by the format, those decided before or after the loop, and every flag (no flag is
+    decided inside such a loop today). They appear in the final report, as before.
+  - **Re-decodes show no notes:** `verify --against-source`, and `encode git`'s check.
+- **Drops are recorded exactly as in 0.10.0** (`set_loss`); `add_drop` is withdrawn.
 Proposed (2026-11-27) by the architect. It follows the owner's rulings of
 2026-11-26 and 2026-11-27:
 - 0.11.0's theme (198);
