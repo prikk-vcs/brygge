@@ -574,7 +574,7 @@ fn an_annotated_tag_carries_encoded_and_artifact_but_not_source_id() {
     assert!(!tag_block.contains("Brygge-Source-Id:"), "{tag_block}");
 }
 
-// ---- write_stream's on_progress (RFC 022 D-5a, F-3) ---------------------------------------------------
+// ---- write_stream's on_progress (RFC 022 D-5a, F-3; review 218, batch P P-1) ---------------------------
 
 #[test]
 fn write_stream_reports_progress_once_per_atom_in_order() {
@@ -598,11 +598,18 @@ fn write_stream_reports_progress_once_per_atom_in_order() {
     }
     let ir = builder.finish().unwrap();
     let mut out = Vec::new();
-    let mut calls: Vec<(u64, u64)> = Vec::new();
-    let mut on_progress = |done: u64, total: u64| calls.push((done, total));
+    let mut calls: Vec<(Phase, u64, Option<u64>)> = Vec::new();
+    let mut on_progress = |tick: &Tick| calls.push((tick.phase, tick.done, tick.total));
     let summary = write_stream(&ir, &[0u8; 32], &mut out, Some(&mut on_progress)).unwrap();
     assert_eq!(summary.commits, 3);
-    assert_eq!(calls, vec![(1, 3), (2, 3), (3, 3)]);
+    assert_eq!(
+        calls,
+        vec![
+            (Phase::Commits, 1, Some(3)),
+            (Phase::Commits, 2, Some(3)),
+            (Phase::Commits, 3, Some(3)),
+        ]
+    );
 }
 
 #[test]

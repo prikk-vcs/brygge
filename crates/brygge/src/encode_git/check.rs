@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
+use brygge_ir::progress::{Phase, Tick};
 use brygge_ir::{
     AtomId, BlobId, ChangeAtom, Content, Identity, Ir, PathOp, RefKind, RefRecord, SourceKind,
     Text, Time,
@@ -202,19 +203,21 @@ impl<'a> Side<'a> {
 /// states in lockstep (one atom per side per round) so a matched pair is compared, and its states freed,
 /// as soon as both are ready — never holding a side's whole history of states at once.
 ///
-/// `on_progress` (RFC 022 D-5a, F-3), when given, is called once per `ir.atoms` entry, as `(done,
-/// total)` with `total == ir.atoms.len()` — the matching pass just below walks `result.atoms`, not
-/// `ir.atoms`, so progress is reported from the lockstep loop that follows instead, over `a_side`
-/// (`ir`'s own side), the pass that actually drives the per-atom comparison this function exists for. A
-/// plain callback, not a [`brygge_ir::progress::Sink`]: this module is isolated to `brygge_ir` and `std`
-/// alone, and this phase is not decoder-driven anyway — `commands.rs` builds the real callback and hands
-/// it in, already built.
+/// `on_progress` (RFC 022 D-5a, F-3; review 218, batch P P-1), when given, is called once per
+/// `ir.atoms` entry, as a [`Tick`] with `phase` [`Phase::Commits`] and `total == Some(ir.atoms.len())` —
+/// the matching pass just below walks `result.atoms`, not `ir.atoms`, so progress is reported from the
+/// lockstep loop that follows instead, over `a_side` (`ir`'s own side), the pass that actually drives the
+/// per-atom comparison this function exists for. `&mut dyn FnMut(&Tick)`, built here with [`Tick::new`]
+/// (`Tick` is `#[non_exhaustive]`), not a [`brygge_ir::progress::Sink`]: this module is isolated to
+/// `brygge_ir` and `std` alone, which `Tick` stays inside, but this is crate-private code, not public
+/// API, and this phase is not decoder-driven anyway (nothing to drop or flag, so `Tick::new` always sets
+/// both to `0`) — `commands.rs` builds the real callback and hands it in, already built.
 fn compare_atoms(
     ir: &Ir,
     result: &Ir,
     digest_hex: &str,
     diffs: &mut Vec<String>,
-    mut on_progress: Option<&mut dyn FnMut(u64, u64)>,
+    mut on_progress: Option<&mut dyn FnMut(&Tick)>,
 ) {
     let mut artifact_to_result: HashMap<AtomId, AtomId> = HashMap::new();
     let mut result_to_artifact: HashMap<AtomId, AtomId> = HashMap::new();
@@ -297,7 +300,11 @@ fn compare_atoms(
         if !a_side.done() {
             a_side.produce(&artifact_to_result);
             if let Some(cb) = &mut on_progress {
-                cb(a_side.next as u64, total_atoms);
+                cb(&Tick::new(
+                    Phase::Commits,
+                    a_side.next as u64,
+                    Some(total_atoms),
+                ));
             }
         }
         if !r_side.done() {
@@ -683,7 +690,7 @@ pub(crate) fn compare_git_target(
     result: &Ir,
     result_refs: &[GitRef],
     default_branch_ref: &str,
-    on_progress: Option<&mut dyn FnMut(u64, u64)>,
+    on_progress: Option<&mut dyn FnMut(&Tick)>,
 ) -> Comparison {
     let mut seen: HashMap<&[u8], &ChangeAtom> = HashMap::new();
     for atom in &ir.atoms {

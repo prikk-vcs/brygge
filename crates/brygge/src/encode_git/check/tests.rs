@@ -677,15 +677,16 @@ fn a_dead_line_with_a_matching_commit_corresponds() {
     }
 }
 
-/// RFC 022 D-5a, F-3: `compare_git_target`'s own `on_progress` sees exactly one `(done, total)` call per
-/// artifact atom, in order, `total` fixed at `ir.atoms.len()` throughout — proven over the two-atom
-/// (live and dead-line) baseline above, a `Corresponds` run so the whole comparison actually runs.
+/// RFC 022 D-5a, F-3 (review 218, batch P P-1): `compare_git_target`'s own `on_progress` sees exactly one
+/// [`Tick`] per artifact atom, in order, each with `phase` [`Phase::Commits`] and `total` fixed at
+/// `Some(ir.atoms.len())` throughout — proven over the two-atom (live and dead-line) baseline above, a
+/// `Corresponds` run so the whole comparison actually runs.
 #[test]
 fn compare_git_target_reports_one_call_per_atom_in_order() {
     let base = baseline_with_a_dead_line();
     let (result, refs) = result_with_a_dead_line(&base, true);
-    let mut calls: Vec<(u64, u64)> = Vec::new();
-    let mut on_progress = |done: u64, total: u64| calls.push((done, total));
+    let mut calls: Vec<(Phase, u64, Option<u64>)> = Vec::new();
+    let mut on_progress = |tick: &Tick| calls.push((tick.phase, tick.done, tick.total));
     match compare_git_target(
         &base.artifact,
         &DIGEST,
@@ -697,7 +698,10 @@ fn compare_git_target_reports_one_call_per_atom_in_order() {
         Comparison::Corresponds => {}
         other => panic!("expected Corresponds, got {other:?}"),
     }
-    assert_eq!(calls, vec![(1, 2), (2, 2)]);
+    assert_eq!(
+        calls,
+        vec![(Phase::Commits, 1, Some(2)), (Phase::Commits, 2, Some(2))]
+    );
 }
 
 /// The other half of F-1: a *wrong* tree on the dead line's own commit must be caught, exactly as it
