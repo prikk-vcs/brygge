@@ -261,11 +261,11 @@ fn every_known_phase_has_its_own_word() {
     assert_eq!(phase_word(Phase::Files), "files");
 }
 
-// ---- decode_sink: the counts a Tick carries end up in what gets rendered (an end-to-end sanity
+// ---- sink: the counts a Tick carries end up in what gets rendered (an end-to-end sanity
 // check over the real sink-building function, not just `render` in isolation) --------------------
 
 #[test]
-fn decode_sink_builds_without_panicking_and_can_be_called() {
+fn sink_builds_without_panicking_and_can_be_called() {
     // `brygge_ir::progress::Tick` is `#[non_exhaustive]`, so this crate cannot build one directly by
     // struct literal — only `IrBuilder::progress` does, which is exactly how production code reaches a
     // sink too. This drives a real, minimal `IrBuilder` through `set_progress`/`progress`/`add_drop`/
@@ -286,7 +286,7 @@ fn decode_sink_builds_without_panicking_and_can_be_called() {
         params: std::collections::BTreeMap::new(),
     };
     let mut builder = brygge_ir::builder::IrBuilder::new(provenance);
-    builder.set_progress(decode_sink("decode"));
+    builder.set_progress(sink("decode"));
     builder.progress(Phase::Commits, 1, Some(10));
     builder.add_drop(brygge_ir::model::DropRecord {
         class: brygge_ir::LossClass::Other,
@@ -303,20 +303,17 @@ fn decode_sink_builds_without_panicking_and_can_be_called() {
     builder.progress(Phase::Commits, 10, Some(10));
 }
 
-// ---- plain_sink: the CLI's own non-decoder phases (RFC 022 D-5a, F-3) ---------------------------
+// ---- byte_sink: the one CLI phase that is not Tick-driven (RFC 022 D-5a, F-3; review 218, batch P
+// P-1) ---------------------------------------------------------------------------------------------
 
 #[test]
-fn plain_sink_builds_without_panicking_and_can_be_called() {
-    // Cannot observe stderr directly (writes through `crate::output::stderr_raw`, as `decode_sink`
-    // does) — this proves it is constructible and callable with both a known and an unknown total,
-    // without panicking, the same sanity check `decode_sink_builds_without_panicking_and_can_be_called`
-    // gives its own sink.
-    let mut sink = plain_sink("decode: writing the artifact, ", " bytes");
-    sink(1, None);
-    sink(412, None);
-    let mut counted = plain_sink("encode-git: writing atom ", " atoms");
-    counted(1, Some(10));
-    counted(10, Some(10));
+fn byte_sink_builds_without_panicking_and_can_be_called() {
+    // Cannot observe stderr directly (writes through `crate::output::stderr_raw`, as `sink` does) —
+    // this proves it is constructible and callable, without panicking, the same sanity check
+    // `sink_builds_without_panicking_and_can_be_called` gives its own sink.
+    let mut byte_line = byte_sink("decode: writing the artifact, ", " bytes");
+    byte_line(1);
+    byte_line(412);
 }
 
 // ---- CountingWriter: the byte-counting Write+Seek adapter behind the artifact-write phase --------

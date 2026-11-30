@@ -419,7 +419,7 @@ fn map_transform_finish_err(e: brygge_ir::Error) -> (i32, String) {
 /// `progress` (RFC 022 D-5a): `None` calls exactly today's `decode_with_storage` for the chosen source —
 /// the same compiled path as before this RFC. `Some(sink)` instead calls that source's
 /// `decode_with_progress`, so its main loop's own [`brygge_ir::progress::Tick`]s reach `sink` — built
-/// once by the caller (`crate::progress::decode_sink`), never here, so the "only when stderr is a
+/// once by the caller (`crate::progress::sink`), never here, so the "only when stderr is a
 /// terminal, checked once" rule (D-5a §5) lives in exactly one place.
 fn decode_source(
     kind: SourceKind,
@@ -661,7 +661,7 @@ pub fn run_decode(
     // path, through `decode_source`'s `progress: None` arm, with no new allocation or branch cost on it
     // beyond this one `is_terminal()` call.
     let is_terminal = std::io::stderr().is_terminal();
-    let progress_sink = is_terminal.then(|| crate::progress::decode_sink("decode"));
+    let progress_sink = is_terminal.then(|| crate::progress::sink("decode"));
     let decode_result = decode_source(
         kind,
         source,
@@ -696,14 +696,12 @@ pub fn run_decode(
     // progress hook of its own (review 098 Q3: no total in this unit), so this is a bare, ever-growing
     // byte count, `total: None` always — never "of N", and never a `(so far: …)` clause (F-1 is still
     // the owner's decision, not pre-empted here).
-    let mut write_progress = is_terminal
-        .then(|| crate::progress::plain_sink("decode: writing the artifact, ", " bytes"));
+    let mut write_progress =
+        is_terminal.then(|| crate::progress::byte_sink("decode: writing the artifact, ", " bytes"));
     let written = atomic_write(out, guard, |f| {
         let mut w = std::io::BufWriter::new(crate::progress::CountingWriter::new(
             f,
-            write_progress
-                .as_mut()
-                .map(|sink| move |done: u64| sink(done, None)),
+            write_progress.as_mut(),
         ));
         brygge_ir::artifact::write_to(&ir, &mut w).map_err(std::io::Error::other)?;
         w.flush()?;
@@ -1822,7 +1820,7 @@ fn run_against_source(ir1: &Ir, repo: &Path, storage: &brygge_ir::Storage) -> Ag
     // Nothing in this function writes to stderr itself (its caller does, from the outcome returned
     // below), so the line is cleared here, right after the decode, with no further clearing needed.
     let is_terminal = std::io::stderr().is_terminal();
-    let progress_sink = is_terminal.then(|| crate::progress::decode_sink("check"));
+    let progress_sink = is_terminal.then(|| crate::progress::sink("verify"));
     let result = decode_source(kind, repo, &opts, storage, progress_sink);
     if is_terminal {
         crate::progress::clear_progress_line();
@@ -3200,7 +3198,7 @@ fn real_encode_git_check(
     // RFC 022 D-5a, F-3: one terminal check, reused below for the comparison too — both are part of
     // this one check phase, run in the same process, with no intervening stderr output between them.
     let is_terminal = std::io::stderr().is_terminal();
-    let progress_sink = is_terminal.then(|| crate::progress::decode_sink("check"));
+    let progress_sink = is_terminal.then(|| crate::progress::sink("check"));
     let result = decode_source(SourceKind::Git, partial, &opts, &storage, progress_sink);
     // D-5a §6: cleared before the comparison's own line starts (a fresh `Printer`, so the previous
     // line's width is not carried over) and before `fs::remove_dir_all`'s own (silent) work below.
@@ -3217,20 +3215,16 @@ fn real_encode_git_check(
             ));
         }
     };
-    let mut compare_progress =
-        is_terminal.then(|| crate::progress::plain_sink("check: comparing atom ", " atoms"));
+    let mut compare_progress = is_terminal.then(|| crate::progress::sink("check"));
     let comparison = match &mut compare_progress {
-        Some(sink) => {
-            let mut cb = |done: u64, total: u64| sink(done, Some(total));
-            encode_git::compare_git_target(
-                ir,
-                digest,
-                &result_ir,
-                &result_refs,
-                default_branch_ref,
-                Some(&mut cb),
-            )
-        }
+        Some(s) => encode_git::compare_git_target(
+            ir,
+            digest,
+            &result_ir,
+            &result_refs,
+            default_branch_ref,
+            Some(&mut **s),
+        ),
         None => encode_git::compare_git_target(
             ir,
             digest,
@@ -3424,8 +3418,7 @@ fn run_encode_git_with_check(
             return exit::FAILURE;
         }
     };
-    let mut import_progress =
-        is_terminal.then(|| crate::progress::plain_sink("encode-git: writing atom ", " atoms"));
+    let mut import_progress = is_terminal.then(|| crate::progress::sink("encode git"));
     let summary = {
         #[allow(clippy::expect_used)]
         let mut stdin = child
@@ -3433,10 +3426,7 @@ fn run_encode_git_with_check(
             .take()
             .expect("stdin was requested with Stdio::piped()");
         let write_result = match &mut import_progress {
-            Some(sink) => {
-                let mut cb = |done: u64, total: u64| sink(done, Some(total));
-                encode_git::write_stream(ir, &decoded.digest, &mut stdin, Some(&mut cb))
-            }
+            Some(s) => encode_git::write_stream(ir, &decoded.digest, &mut stdin, Some(&mut **s)),
             None => encode_git::write_stream(ir, &decoded.digest, &mut stdin, None),
         };
         drop(stdin);
@@ -3956,14 +3946,15 @@ pub fn run_transform(
     // `transform::check`'s own total (`input.ir.atoms.len()`) is already known, no extra work (review
     // 098 Q3).
     let is_terminal = std::io::stderr().is_terminal();
-    let mut check_progress =
-        is_terminal.then(|| crate::progress::plain_sink("check: checking atom ", " atoms"));
-    let check_result = match &mut check_progress {
-        Some(sink) => {
-            let mut cb = |done: u64, total: u64| sink(done, Some(total));
-            brygge_ir::transform::check_with_progress(&input, &output_decoded, name, Some(&mut cb))
-        }
-        None => brygge_ir::transform::check_with_progress(&input, &output_decoded, name, None),
+    let check_result = if is_terminal {
+        brygge_ir::transform::check_with_progress(
+            &input,
+            &output_decoded,
+            name,
+            crate::progress::sink("transform check"),
+        )
+    } else {
+        brygge_ir::transform::check(&input, &output_decoded, name)
     };
     // D-5a §6: cleared before any stderr output below, whichever branch produces it.
     if is_terminal {

@@ -5,15 +5,18 @@
 //! 022 D-5a §6), the `\r`-based rewrite-in-place with no escape codes, and the at-most-10-times-a-second
 //! throttle (D-5a §4).
 //!
-//! [`decode_sink`] builds the one [`brygge_ir::progress::Sink`] `decode`/`verify --against-source` give
-//! to a decoder's `decode_with_progress` (library-driven). The CLI's own phases — writing the artifact,
-//! `encode git`'s import/check, `transform`'s check (RFC 022 D-5a, F-3) — use [`plain_sink`], built
-//! directly over [`Throttle`]/[`Printer`]/[`render`], the same formatter and throttle, "without the
-//! library" (D-5a §5): none of them is decoder-driven (nothing to drop or flag), and two of them
-//! (`encode_git/`'s own import and check) live in a module `tools/check-ir-isolation.sh` restricts to
-//! `brygge_ir` and `std` alone, so they can only ever receive a plain `(done, total)` callback, never
-//! this module directly — [`plain_sink`] is what `commands.rs` builds that callback from, outside
-//! `encode_git/`, every time.
+//! [`sink`] builds the one [`brygge_ir::progress::Sink`] every `Tick`-driven phase in this crate uses
+//! (review 218, RFC 022 D-5a batch P, P-1: one progress shape, not two) — `decode`/`verify
+//! --against-source`'s re-decode (library-driven, a decoder's own `decode_with_progress`), `encode
+//! git`'s import and check, and `transform`'s check (all three crate-private, not decoder-driven, each
+//! building its own [`brygge_ir::progress::Tick`] with [`brygge_ir::progress::Tick::new`] since `Tick`
+//! is `#[non_exhaustive]`). `encode_git/`'s own functions live in a module `tools/check-ir-isolation.sh`
+//! restricts to `brygge_ir` and `std` alone — `brygge_ir::progress::Tick` stays inside that closure, so
+//! they take a plain `&mut dyn FnMut(&Tick)`, not the owned [`brygge_ir::progress::Sink`] itself, built
+//! by [`sink`] and handed in from `commands.rs`, outside `encode_git/`, every time. [`byte_sink`] is the
+//! one phase that is not `Tick`-driven at all — the artifact write, which counts bytes, not atoms — built
+//! directly over [`Throttle`]/[`Printer`]/[`render`], "without the library" (D-5a §5), since there is no
+//! `Phase` for "bytes written".
 
 use std::time::Instant;
 
@@ -184,6 +187,7 @@ fn phase_word(phase: Phase) -> &'static str {
         Phase::Changesets => "changesets",
         Phase::Revisions => "revisions",
         Phase::Files => "files",
+        Phase::Atoms => "atoms",
         // RFC 022 D-5a adds no `Phase` variant beyond the four above; `Tick`/`Phase` are
         // `#[non_exhaustive]` so a future one does not break this build — shown plainly rather than
         // refused, since this is a progress line, not a place that can fail a decode.
@@ -191,13 +195,14 @@ fn phase_word(phase: Phase) -> &'static str {
     }
 }
 
-/// Build the one [`brygge_ir::progress::Sink`] a decoder-driven progress line uses (RFC 022 D-5a §5):
-/// `label` is the command's own word (`"decode"`, `"check"` — `verify --against-source`'s re-decode).
-/// Throttled to [`MAX_TICKS_PER_SECOND`] over the real clock, formatted with [`render`], and written with
-/// [`Printer`] through [`crate::output::stderr_raw`] — the one way this crate ever writes a progress
-/// line. The caller (`commands.rs`) checks `std::io::stderr().is_terminal()` itself, once, before
-/// deciding whether to call this at all; this function does not check it again.
-pub fn decode_sink(label: &'static str) -> brygge_ir::progress::Sink {
+/// Build the one [`brygge_ir::progress::Sink`] every `Tick`-driven progress line in this crate uses
+/// (review 218, RFC 022 D-5a batch P, P-1 — replaces the former, separate `decode_sink`/`plain_sink`
+/// split): `label` is the command's own word (`"decode"`, `"verify"`, `"check"`, `"encode git"`,
+/// `"transform check"`). Throttled to [`MAX_TICKS_PER_SECOND`] over the real clock, formatted with
+/// [`render`], and written with [`Printer`] through [`crate::output::stderr_raw`] — the one way this
+/// crate ever writes a progress line. The caller (`commands.rs`) checks `std::io::stderr().is_terminal()`
+/// itself, once, before deciding whether to call this at all; this function does not check it again.
+pub fn sink(label: &'static str) -> brygge_ir::progress::Sink {
     let start = Instant::now();
     let mut throttle = Throttle::new(MAX_TICKS_PER_SECOND);
     let mut printer = Printer::new();
@@ -225,9 +230,9 @@ pub fn decode_sink(label: &'static str) -> brygge_ir::progress::Sink {
     })
 }
 
-/// Clear whatever a [`decode_sink`]-driven line left on the terminal (RFC 022 D-5a §6: "before any other
-/// stderr output occurs and before the final report"). `decode_sink`'s own [`Printer`] is private to its
-/// closure, so the caller cannot reach it directly — instead, this builds a fresh one primed to believe
+/// Clear whatever a [`sink`]- or [`byte_sink`]-driven line left on the terminal (RFC 022 D-5a §6: "before
+/// any other stderr output occurs and before the final report"). Each one's own [`Printer`] is private to
+/// its closure, so the caller cannot reach it directly — instead, this builds a fresh one primed to believe
 /// the **maximum** width any line this module can render could possibly have reached ([`MAX_COLUMNS`])
 /// and calls [`Printer::clear`] on it, which is always safe: clearing more columns than were actually
 /// printed just overwrites terminal cells that were already blank.
@@ -241,31 +246,28 @@ pub fn clear_progress_line() {
     }
 }
 
-/// Builds a throttled, rendered progress callback for one of the CLI's own non-decoder phases (RFC 022
-/// D-5a, F-3: writing the artifact, `encode git`'s import/check, `transform`'s check): the same
-/// `Throttle`/`Printer`/`render` [`decode_sink`] uses, but driven directly by a plain `(done, total)`
-/// pair instead of a [`brygge_ir::progress::Tick`] — these phases are not decoder-driven, so there is
-/// nothing to drop or flag, and every line this builds passes `so_far: None` to [`render`], always: F-1
-/// (review 216) — whether/how a running "so far" count works at all — is still the owner's decision, not
-/// pre-empted by any line this function renders. `before`/`after` are exactly [`render`]'s own; `total:
-/// None` means "no total known in this unit at all" (the artifact write's running byte count), never
-/// "not yet computed" — when `total` is `Some`, the final tick (`total == Some(done)`) is always shown,
-/// never dropped by the throttle, the same rule [`decode_sink`] itself follows.
-pub(crate) fn plain_sink(
-    before: &'static str,
-    after: &'static str,
-) -> impl FnMut(u64, Option<u64>) {
+/// Builds a throttled, rendered progress callback for the one CLI phase that is not `Tick`-driven at all
+/// (RFC 022 D-5a, F-3; review 218, batch P P-1): `run_decode`'s own artifact-write byte count, which has
+/// no `Phase` to report against (there is no total in this unit — review 098 Q3). The same
+/// `Throttle`/`Printer`/`render` [`sink`] uses, but driven directly by a running byte count instead of a
+/// [`brygge_ir::progress::Tick`]. `before`/`after` are exactly [`render`]'s own; `so_far` is always
+/// `None` (F-1, review 216, is still the owner's decision, not pre-empted here) and `total` is always
+/// `None` too (never "not yet computed" — this phase has no total in this unit at all). The final call
+/// this crate makes to the returned closure is not distinguished from any other: unlike [`sink`], there
+/// is no "done" value to compare against a total, so every call is subject to the throttle equally —
+/// `run_decode` itself still gets one last, un-throttled render of the true final count, since it reads
+/// it straight from the file's own length after the write finishes, never through this closure.
+pub(crate) fn byte_sink(before: &'static str, after: &'static str) -> impl FnMut(u64) {
     let start = Instant::now();
     let mut throttle = Throttle::new(MAX_TICKS_PER_SECOND);
     let mut printer = Printer::new();
-    move |done: u64, total: Option<u64>| {
+    move |done: u64| {
         let now_ms =
             u64::try_from(Instant::now().duration_since(start).as_millis()).unwrap_or(u64::MAX);
-        let is_last = total == Some(done);
-        if !is_last && !throttle.allow(now_ms) {
+        if !throttle.allow(now_ms) {
             return;
         }
-        let line = render(before, done, total, after, None);
+        let line = render(before, done, None, after, None);
         let mut buf: Vec<u8> = Vec::new();
         if printer.write(&mut buf, &line).is_ok() {
             crate::output::stderr_raw(&String::from_utf8_lossy(&buf));
