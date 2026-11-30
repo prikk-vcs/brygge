@@ -25,7 +25,10 @@ What it drives, one pseudo-terminal session per row, each against a freshly buil
     5. RFC 022 D-5a (batch P, review 215): the progress line actually moves (rewritten in place with
        `\r`, never scrolled with newlines) and is cleared — no stale text left behind — before the
        stderr sentence and the stdout report that follow a normal finish;
-    6. RFC 022 D-5a §7: `kill -9` while a progress line is on screen, confirming the watchdog's own
+    6. RFC 022 D-6a (request 100): a decode whose history sets `svn:mergeinfo` partway through notes it
+       exactly once, on its own real scrolling line (never rewritten with `\r`), with the progress line
+       still moving both before and after the note, and the final stdout report following normally.
+    7. RFC 022 D-5a §7: `kill -9` while a progress line is on screen, confirming the watchdog's own
        "interrupted" sentence starts on its own fresh line, never appended to the leftover progress line
        the kill left behind.
 
@@ -93,12 +96,17 @@ def svn_dump_fixture(file_count=20, file_size=4 * 1024 * 1024, seed=b"watchdog-t
     return bytes(buf)
 
 
-def svn_dump_many_revisions_fixture(revision_count=120, file_size=1024 * 1024):
+def svn_dump_many_revisions_fixture(revision_count=120, file_size=1024 * 1024, mergeinfo_rev=None):
     """RFC 022 D-5a: unlike `svn_dump_fixture` (one revision, many large files — built so the final
     *artifact write* takes visible time), this fixture's content is spread across many small revisions,
     each rewriting one file — so the *decode's own main per-revision loop* takes visible time, long
     enough for a human (or this script) to actually see the progress line move through several distinct
-    counts before the run finishes."""
+    counts before the run finishes.
+
+    `mergeinfo_rev` (RFC 022 D-6a, request 100): when given, that one revision (1..=revision_count) also
+    sets a real `svn:mergeinfo` property on `trunk` — a plain property-change node, no text content —
+    so a decode of this dump notes the `svn:mergeinfo` loss boundary once, mid-run, with ordinary
+    progress both before and after it."""
     buf = bytearray()
     buf += b"SVN-fs-dump-format-version: 2\n\n"
     buf += b"UUID: 00000000-0000-0000-0000-000000000000\n\n"
@@ -134,6 +142,15 @@ def svn_dump_many_revisions_fixture(revision_count=120, file_size=1024 * 1024):
         buf += header
         buf += content
         buf += b"\n\n"
+        if mergeinfo_rev == rev:
+            mergeinfo_props = svn_props([("svn:mergeinfo", "/branches/other:1-5")])
+            buf += (
+                f"Node-path: trunk\nNode-kind: dir\nNode-action: change\n"
+                f"Prop-content-length: {len(mergeinfo_props)}\n"
+                f"Content-length: {len(mergeinfo_props)}\n\n"
+            ).encode()
+            buf += mergeinfo_props
+            buf += b"\n"
     return bytes(buf)
 
 
@@ -422,6 +439,82 @@ def run_scenario_progress_line_moves_and_is_cleared(brygge_bin, workdir):
     s.close()
 
 
+def run_scenario_loss_note_mid_progress(brygge_bin, workdir):
+    """RFC 022 D-6a (request 100): a decode whose history sets `svn:mergeinfo` partway through must show
+    the note exactly once, on its own real (scrolling) line, with the progress line still moving both
+    before and after it, and the final stdout report following normally."""
+    revision_count = 120
+    mergeinfo_rev = revision_count // 2
+    dump = os.path.join(workdir, "mergeinfo-note.svndump")
+    with open(dump, "wb") as f:
+        f.write(
+            svn_dump_many_revisions_fixture(
+                revision_count=revision_count, mergeinfo_rev=mergeinfo_rev
+            )
+        )
+    out = os.path.join(workdir, "mergeinfo-note-a.ir")
+
+    s = PtySession()
+    s.wait_for(lambda: b"proof$" in s.buffer, timeout=5)
+    s.send(f"cd {workdir}\n")
+    s.drain(0.3)
+    s.send(f"{brygge_bin} decode svn {dump} --out {out}; echo DONE:$?\n")
+    finished = s.wait_for(lambda: re.search(rb"DONE:[0-9]", s.buffer) is not None, timeout=120)
+    s.drain(0.5)
+    transcript = s.buffer
+
+    note_text = b"note: loss boundary: svn:mergeinfo (details in the final report)"
+    note_occurrences = [m.start() for m in re.finditer(re.escape(note_text), transcript)]
+    note_count = len(note_occurrences)
+    note_on_its_own_line = False
+    note_ends_with_newline = False
+    if note_occurrences:
+        start = note_occurrences[0]
+        end = start + len(note_text)
+        # Immediately before the note: a clearing sequence (`\r`, spaces, `\r`), never mid-line text.
+        before = transcript[max(0, start - 200) : start]
+        note_on_its_own_line = bool(re.search(rb"\r {2,}\r\Z", before))
+        # A real pty, in cooked mode, translates the note's own trailing `\n` to `\r\n` on the way out
+        # (`OPOST`/`ONLCR`) — the note is still a genuine scrolling line (never a bare `\r` rewrite), so
+        # this checks for the newline, tolerant of that translation.
+        tail = transcript[end : end + 2]
+        note_ends_with_newline = tail.startswith(b"\n") or tail.startswith(b"\r\n")
+
+    occurrences = [
+        (m.start(), int(m.group(1).replace(b",", b"")))
+        for m in re.finditer(rb"decode: ([0-9,]+) of ([0-9,]+) revisions", transcript)
+    ]
+    before_note = [n for pos, n in occurrences if not note_occurrences or pos < note_occurrences[0]]
+    after_note = [n for pos, n in occurrences if note_occurrences and pos > note_occurrences[0]]
+    progress_before = len({n for n in before_note}) >= 2
+    progress_after = len({n for n in after_note}) >= 2
+
+    # `decode`'s own human-readable report, printed to stdout once the decode finishes (exit code 10,
+    # `exit::RECORDED_LOSS`, since this fixture's `svn:mergeinfo` is a genuine recorded drop — a
+    # non-zero but entirely expected exit, not a failure).
+    report_follows = finished and b"fidelity report (v3)" in transcript
+
+    extra = [
+        f"decode ran to completion: {finished}",
+        f"the note text appeared this many times: {note_count} (expected: 1 — noted once per label)",
+        f"the note sits on its own line, preceded by a clearing sequence: {note_on_its_own_line}",
+        f"the note ends with a real newline, never a bare CR: {note_ends_with_newline}",
+        f"distinct progress counts seen before the note: {sorted(set(before_note))[:10]}",
+        f"distinct progress counts seen after the note: {sorted(set(after_note))[:10]}",
+        f"the progress line kept moving before the note: {progress_before}",
+        f"the progress line kept moving after the note: {progress_after}",
+        f"the final stdout report followed ('fidelity report (v3)' seen after the run finished): "
+        f"{report_follows}",
+        f"artifact {out} exists: {os.path.exists(out)}",
+    ]
+    report(
+        "a loss note appears once mid-run, on its own line, with progress moving on both sides",
+        transcript,
+        extra,
+    )
+    s.close()
+
+
 def run_scenario_kill9_during_progress_line(brygge_bin, workdir):
     """RFC 022 D-5a §7: `kill -9` the decode process while its progress line is actually on screen (not
     through the pty — a real external kill, as `run_scenario_kill9` already does for D-3's own cleanup
@@ -495,6 +588,7 @@ def main():
         run_scenario_kill9(brygge_bin, workdir)
         run_scenario_normal(brygge_bin, workdir)
         run_scenario_progress_line_moves_and_is_cleared(brygge_bin, workdir)
+        run_scenario_loss_note_mid_progress(brygge_bin, workdir)
         run_scenario_kill9_during_progress_line(brygge_bin, workdir)
     finally:
         import shutil
