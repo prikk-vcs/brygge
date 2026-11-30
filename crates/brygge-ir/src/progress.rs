@@ -24,6 +24,10 @@ pub enum Phase {
     Revisions,
     /// CVS's per-file reconstruction pass.
     Files,
+    /// A pass over IR atoms (review 218, RFC 022 D-5a batch P, P-1) — `transform`'s own check, and
+    /// `encode_git/`'s internal import/check, both walk `Ir::atoms` rather than a source's own loop.
+    /// Users read "atoms", as `transform`'s own report already says.
+    Atoms,
 }
 
 /// One progress update (RFC 022 D-5/D-6), built by [`crate::builder::IrBuilder::progress`] and handed to
@@ -48,8 +52,33 @@ pub struct Tick {
     pub flagged: u64,
 }
 
+impl Tick {
+    /// Builds a [`Tick`] directly, for a caller that is not a decoder and so has no drop/flag counts of
+    /// its own to carry (review 218, RFC 022 D-5a batch P, P-1): `dropped` and `flagged` are both `0`.
+    /// `Tick` is `#[non_exhaustive]`, so this is the only way outside `brygge_ir` itself to build one at
+    /// all — needed because `transform::check_with_progress` and `encode_git/`'s internal functions
+    /// (crate-private, not decoder-driven) must each hand their own callback a real `Tick`, the one
+    /// shape every progress callback in this workspace now takes. `IrBuilder::progress` (decoder-driven)
+    /// is untouched by this constructor: it keeps building `Tick` by its own struct literal, filling
+    /// `dropped`/`flagged` with the builder's real running counts — those two fields, and what fills
+    /// them, are frozen pending RFC 022 D-6 and this round does not touch either.
+    #[must_use]
+    pub fn new(phase: Phase, done: u64, total: Option<u64>) -> Self {
+        Self {
+            phase,
+            done,
+            total,
+            dropped: 0,
+            flagged: 0,
+        }
+    }
+}
+
 /// What a caller gives [`crate::builder::IrBuilder::set_progress`] to receive a [`Tick`] on every
 /// [`crate::builder::IrBuilder::progress`] call. A bare boxed closure, not a trait with ceremony: the CLI
 /// is the only place that ever builds one, and it does its own throttling (RFC 022 D-5a §4) before this is
 /// ever called.
 pub type Sink = Box<dyn FnMut(&Tick)>;
+
+#[cfg(test)]
+mod tests;
