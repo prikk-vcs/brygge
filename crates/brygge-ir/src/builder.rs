@@ -11,10 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::content::{BlobId, ContentStore, Storage};
 use crate::model::{
-    AtomId, ChangeAtom, Content, CopyRecord, DropRecord, Flag, ImportProvenance, Ir, LossBoundary,
+    AtomId, ChangeAtom, Content, CopyRecord, Flag, ImportProvenance, Ir, LossBoundary,
     MetadataClaims, PathOp, RefRecord, SourceIdentity, TransformRecord,
 };
-use crate::progress::{Phase, Sink, Tick};
+use crate::progress::{Event, Phase, Sink, Tick};
 use crate::status::EpistemicStatus;
 use crate::{Error, Result};
 
@@ -54,9 +54,13 @@ pub struct IrBuilder {
     max_ops: usize,
     total_ops: usize,
     /// RFC 022 D-5a: the sink [`set_progress`](Self::set_progress) gave, if any. `Sink` (`Box<dyn
-    /// FnMut(&Tick)>`) is not `Debug`, which is why this type hand-writes [`std::fmt::Debug`] below
+    /// FnMut(&Event)>`) is not `Debug`, which is why this type hand-writes [`std::fmt::Debug`] below
     /// instead of deriving it — the closure itself is never printed, only whether one is set.
     progress: Option<Sink>,
+    /// RFC 022 D-6a: the loss labels already sent through [`note_loss`](Self::note_loss) on this
+    /// builder, compared by value — so each label is sent at most once per run. Empty, and never
+    /// pushed to, when no sink is set (`note_loss` is then a true no-op, like `progress`).
+    noted_losses: Vec<&'static str>,
 }
 
 impl std::fmt::Debug for IrBuilder {
@@ -76,6 +80,7 @@ impl std::fmt::Debug for IrBuilder {
             .field("max_ops", &self.max_ops)
             .field("total_ops", &self.total_ops)
             .field("progress", &self.progress.is_some())
+            .field("noted_losses", &self.noted_losses)
             .finish()
     }
 }
@@ -96,6 +101,7 @@ impl IrBuilder {
             max_ops: DEFAULT_MAX_IR_OPS,
             total_ops: 0,
             progress: None,
+            noted_losses: Vec::new(),
         }
     }
 
@@ -119,6 +125,7 @@ impl IrBuilder {
             max_ops: DEFAULT_MAX_IR_OPS,
             total_ops: 0,
             progress: None,
+            noted_losses: Vec::new(),
         })
     }
 
@@ -245,18 +252,6 @@ impl IrBuilder {
         self.loss = loss;
     }
 
-    /// Add one drop record, as it is decided (RFC 022 D-5a) — additive, and mirrors
-    /// [`add_flag`](Self::add_flag) exactly. A decoder that calls this as its own main loop decides each
-    /// drop must not also pass that same drop into a later [`set_loss`](Self::set_loss) call, which
-    /// replaces the whole boundary at once and would duplicate it ([`finish`](Self::finish) refuses two
-    /// drops that share `(class, step, what)`). Safe to call at any point before `finish`, in any order
-    /// relative to `set_loss`: `finish`'s own canonical sort of the drop list is a pure function of each
-    /// record's content, never of insertion order, so recording drops incrementally can never reorder or
-    /// otherwise change the final artifact (review 098 Q2).
-    pub fn add_drop(&mut self, record: DropRecord) {
-        self.loss.dropped.push(record);
-    }
-
     /// Add a flagged condition (RFC 011 D-8) — drives CLI exit 30.
     pub fn add_flag(&mut self, flag: Flag) {
         self.flags.push(flag);
@@ -270,26 +265,35 @@ impl IrBuilder {
     }
 
     /// Report one progress tick for `phase`: `done` of `total` (when the decoder's own loop knows it),
-    /// filled out with the builder's own current counts of what has been recorded as dropped
-    /// ([`LossBoundary::dropped`]'s length, so far — whatever [`add_drop`](Self::add_drop) and
-    /// [`set_loss`](Self::set_loss) have put there up to this call) and flagged
-    /// ([`add_flag`](Self::add_flag)'s count so far), then hands the sink a [`Tick`] (RFC 022 D-6: "the
-    /// progress line carries the running counts").
+    /// then hands the sink an [`Event::Progress`] (RFC 022 D-6a).
     ///
     /// A no-op when no sink has been given through [`set_progress`](Self::set_progress) — not even a
     /// [`Tick`] is built in that case: this is what lets a caller with no progress sink compile to
     /// exactly today's path, the same one `decode`/`decode_with_storage` always took (RFC 022 D-5a §4).
     pub fn progress(&mut self, phase: Phase, done: u64, total: Option<u64>) {
         if let Some(sink) = self.progress.as_mut() {
-            let tick = Tick {
-                phase,
-                done,
-                total,
-                dropped: u64::try_from(self.loss.dropped.len()).unwrap_or(u64::MAX),
-                flagged: u64::try_from(self.flags.len()).unwrap_or(u64::MAX),
-            };
-            sink(&tick);
+            sink(&Event::Progress(Tick::new(phase, done, total)));
         }
+    }
+
+    /// Note a kind of loss the first time it is decided, inside a decoder's own main loop (RFC 022
+    /// D-6a). `label` is a `&'static str` code constant naming the kind — never repository data — and
+    /// the same text the loss's own [`crate::model::DropRecord`] is built from, so the note names exactly what the
+    /// final report counts. Sends [`Event::Loss`] the first time this exact label (compared by value) is
+    /// noted on this builder, and never again for that label on this builder. Calling it again with the
+    /// same label, or with a label already noted, is a no-op.
+    ///
+    /// A no-op when no sink has been given through [`set_progress`](Self::set_progress) — not even the
+    /// label is tracked in that case, matching `progress`'s own no-sink no-op (RFC 022 D-5a §4).
+    pub fn note_loss(&mut self, label: &'static str) {
+        let Some(sink) = self.progress.as_mut() else {
+            return;
+        };
+        if self.noted_losses.contains(&label) {
+            return;
+        }
+        self.noted_losses.push(label);
+        sink(&Event::Loss(label));
     }
 
     /// Add one transform record (RFC 018 D-5), oldest first. Returns the step index this record now

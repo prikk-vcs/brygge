@@ -14,7 +14,7 @@ use crate::model::{
     AtomId, ChangeAtom, ChangedPart, Content, CopyRecord, LossClass, PathOp, RefKind, RefRecord,
     SourceIdentity,
 };
-use crate::progress::{Phase, Sink, Tick};
+use crate::progress::{Event, Phase, Sink, Tick};
 use crate::status::EpistemicStatus;
 
 /// What stopped [`check`] from accepting `output` as an honest transform of `input`: the first rule it
@@ -213,7 +213,7 @@ pub fn check_with_progress(
     mut sink: Sink,
 ) -> std::result::Result<StepSummary, Violation> {
     let mut cb = move |done: u64, total: u64| {
-        sink(&Tick::new(Phase::Atoms, done, Some(total)));
+        sink(&Event::Progress(Tick::new(Phase::Atoms, done, Some(total))));
     };
     check_impl(input, output, name, Some(&mut cb))
 }

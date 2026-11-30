@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::model::{
-    Flag, FlagKind, Identity, LossClass, MetadataClaims, RefKind, SourceKind, Text,
+    DropRecord, Flag, FlagKind, Identity, LossClass, MetadataClaims, RefKind, SourceKind, Text,
 };
+use crate::progress::Event;
 use crate::status::{Derivation, DerivationKind};
 
 fn provenance() -> ImportProvenance {
@@ -326,21 +327,7 @@ fn the_ir_ops_ceiling_sums_across_atoms_not_just_within_one() {
     assert!(matches!(err, Error::ResourceLimit { .. }), "{err:?}");
 }
 
-// ---- RFC 022 D-5a: add_drop, progress, set_progress, and the no-sink no-op --------------------
-
-#[test]
-fn add_drop_mirrors_add_flag_additively() {
-    let mut b = IrBuilder::new(provenance());
-    b.add_drop(DropRecord {
-        class: LossClass::Other,
-        what: "x".into(),
-        reason: "r".into(),
-        step: None,
-    });
-    let ir = b.finish().unwrap();
-    assert_eq!(ir.loss.dropped.len(), 1);
-    assert_eq!(ir.loss.dropped[0].what, "x");
-}
+// ---- RFC 022 D-6a: progress, note_loss, set_progress, and the no-sink no-op -------------------
 
 #[test]
 fn progress_does_nothing_when_no_sink_is_set() {
@@ -356,12 +343,12 @@ fn progress_does_nothing_when_no_sink_is_set() {
 #[test]
 fn progress_is_a_true_no_op_with_no_sink_even_inside_a_sink_that_would_observe_it() {
     // A sink installed, then removed by constructing a fresh builder with none, cannot be the test here
-    // (there is no "unset"); instead this proves the *no-sink* path never constructs a `Tick` at all, by
-    // using a sink that panics if it is ever called, installed on a *different* builder than the one
+    // (there is no "unset"); instead this proves the *no-sink* path never constructs an `Event` at all,
+    // by using a sink that panics if it is ever called, installed on a *different* builder than the one
     // under test — `progress` on the builder with no sink must never reach anything that could call it.
     let mut with_no_sink = IrBuilder::new(provenance());
     let mut would_panic = IrBuilder::new(provenance());
-    would_panic.set_progress(Box::new(|_: &Tick| {
+    would_panic.set_progress(Box::new(|_: &Event| {
         panic!("a sink must never be called for a different builder's progress() call");
     }));
     with_no_sink.progress(Phase::Files, 1, None);
@@ -372,88 +359,43 @@ fn progress_is_a_true_no_op_with_no_sink_even_inside_a_sink_that_would_observe_i
 }
 
 #[test]
-fn progress_calls_the_sink_with_the_counts_recorded_so_far_not_a_final_total() {
+fn progress_calls_the_sink_with_each_tick_in_order() {
     let ticks = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Tick>::new()));
     let recorded = ticks.clone();
     let mut b = IrBuilder::new(provenance());
-    b.set_progress(Box::new(move |tick: &Tick| {
-        recorded.borrow_mut().push(tick.clone());
+    b.set_progress(Box::new(move |event: &Event| {
+        if let Event::Progress(tick) = event {
+            recorded.borrow_mut().push(tick.clone());
+        } else {
+            panic!("progress() must send Event::Progress, not {event:?}");
+        }
     }));
 
-    // Before anything is dropped or flagged: both running counts are zero.
     b.progress(Phase::Commits, 1, Some(3));
-
-    b.add_drop(DropRecord {
-        class: LossClass::Other,
-        what: "one".into(),
-        reason: "r".into(),
-        step: None,
-    });
-    // After exactly one drop, no flag yet: dropped=1, flagged=0 — not some later final count.
     b.progress(Phase::Commits, 2, Some(3));
-
-    b.add_flag(Flag {
-        kind: FlagKind::ConventionViolation,
-        what: "f".into(),
-        count: 1,
-        reason: "r".into(),
-    });
-    b.add_drop(DropRecord {
-        class: LossClass::Other,
-        what: "two".into(),
-        reason: "r".into(),
-        step: None,
-    });
-    // After a second drop and one flag: dropped=2, flagged=1.
     b.progress(Phase::Commits, 3, Some(3));
 
     let got = ticks.borrow();
     assert_eq!(got.len(), 3);
-    assert_eq!(
-        (got[0].done, got[0].total, got[0].dropped, got[0].flagged),
-        (1, Some(3), 0, 0)
-    );
-    assert_eq!(
-        (got[1].done, got[1].total, got[1].dropped, got[1].flagged),
-        (2, Some(3), 1, 0)
-    );
-    assert_eq!(
-        (got[2].done, got[2].total, got[2].dropped, got[2].flagged),
-        (3, Some(3), 2, 1)
-    );
+    assert_eq!((got[0].done, got[0].total), (1, Some(3)));
+    assert_eq!((got[1].done, got[1].total), (2, Some(3)));
+    assert_eq!((got[2].done, got[2].total), (3, Some(3)));
     assert!(got.iter().all(|t| t.phase == Phase::Commits));
 }
 
 #[test]
-fn progress_counts_reflect_set_loss_too_not_only_add_drop() {
-    // `progress`'s `dropped` count reflects whatever is in the loss boundary at the time it is called,
-    // however it got there: a wholesale `set_loss` must count exactly like incremental `add_drop` calls.
+fn progress_accepts_no_total() {
+    // D-5: "where there is no total, the count alone".
     let ticks = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Tick>::new()));
     let recorded = ticks.clone();
     let mut b = IrBuilder::new(provenance());
-    b.set_progress(Box::new(move |tick: &Tick| {
-        recorded.borrow_mut().push(tick.clone());
+    b.set_progress(Box::new(move |event: &Event| {
+        if let Event::Progress(tick) = event {
+            recorded.borrow_mut().push(tick.clone());
+        }
     }));
-    b.set_loss(LossBoundary {
-        dropped: vec![
-            DropRecord {
-                class: LossClass::Other,
-                what: "a".into(),
-                reason: "r".into(),
-                step: None,
-            },
-            DropRecord {
-                class: LossClass::Other,
-                what: "b".into(),
-                reason: "r".into(),
-                step: None,
-            },
-        ],
-    });
-    // No total known for this tick (D-5: "where there is no total, the count alone").
     b.progress(Phase::Revisions, 1, None);
     let got = ticks.borrow();
-    assert_eq!(got[0].dropped, 2);
     assert_eq!(got[0].total, None);
 }
 
@@ -461,6 +403,81 @@ fn progress_counts_reflect_set_loss_too_not_only_add_drop() {
 fn debug_shows_whether_a_progress_sink_is_set_without_printing_it() {
     let mut b = IrBuilder::new(provenance());
     assert!(format!("{b:?}").contains("progress: false"));
-    b.set_progress(Box::new(|_: &Tick| {}));
+    b.set_progress(Box::new(|_: &Event| {}));
     assert!(format!("{b:?}").contains("progress: true"));
+}
+
+// ---- RFC 022 D-6a: note_loss --------------------------------------------------------------------
+
+#[test]
+fn note_loss_sends_a_label_once_however_often_it_is_called() {
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::<&'static str>::new()));
+    let recorded = events.clone();
+    let mut b = IrBuilder::new(provenance());
+    b.set_progress(Box::new(move |event: &Event| {
+        if let Event::Loss(label) = event {
+            recorded.borrow_mut().push(label);
+        }
+    }));
+
+    b.note_loss("unparseable times");
+    b.note_loss("unparseable times");
+    b.note_loss("unparseable times");
+
+    assert_eq!(*events.borrow(), vec!["unparseable times"]);
+}
+
+#[test]
+fn note_loss_sends_two_distinct_labels_each_once() {
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::<&'static str>::new()));
+    let recorded = events.clone();
+    let mut b = IrBuilder::new(provenance());
+    b.set_progress(Box::new(move |event: &Event| {
+        if let Event::Loss(label) = event {
+            recorded.borrow_mut().push(label);
+        }
+    }));
+
+    b.note_loss("a");
+    b.note_loss("b");
+    b.note_loss("a");
+    b.note_loss("b");
+
+    assert_eq!(*events.borrow(), vec!["a", "b"]);
+}
+
+#[test]
+fn note_loss_does_nothing_when_no_sink_is_set() {
+    // The same true-no-op standard `progress`'s own no-sink tests hold it to: a sink that would panic,
+    // installed on a *different* builder, must never be reached.
+    let mut with_no_sink = IrBuilder::new(provenance());
+    let mut would_panic = IrBuilder::new(provenance());
+    would_panic.set_progress(Box::new(|_: &Event| {
+        panic!("a sink must never be called for a different builder's note_loss() call");
+    }));
+    with_no_sink.note_loss("x");
+    with_no_sink.note_loss("x");
+    drop(would_panic);
+    // No sink means no tracking either: the `Vec` of noted labels stays empty.
+    assert!(with_no_sink.noted_losses.is_empty());
+}
+
+#[test]
+fn note_loss_still_lets_the_drop_record_itself_go_through_set_loss() {
+    // note_loss only sends the terminal event; the actual DropRecord is unaffected and still goes
+    // through the ordinary set_loss call, built by the decoder exactly as before.
+    let mut b = IrBuilder::new(provenance());
+    b.set_progress(Box::new(|_: &Event| {}));
+    b.note_loss("x");
+    b.set_loss(LossBoundary {
+        dropped: vec![DropRecord {
+            class: LossClass::Other,
+            what: "x (1)".into(),
+            reason: "r".into(),
+            step: None,
+        }],
+    });
+    let ir = b.finish().unwrap();
+    assert_eq!(ir.loss.dropped.len(), 1);
+    assert_eq!(ir.loss.dropped[0].what, "x (1)");
 }

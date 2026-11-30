@@ -305,8 +305,10 @@ fn check_with_progress_reports_one_call_per_atom_in_order() {
     let calls: std::rc::Rc<std::cell::RefCell<Vec<Tick>>> =
         std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let calls_for_sink = calls.clone();
-    let sink: Sink = Box::new(move |tick: &Tick| {
-        calls_for_sink.borrow_mut().push(tick.clone());
+    let sink: Sink = Box::new(move |event: &Event| {
+        if let Event::Progress(tick) = event {
+            calls_for_sink.borrow_mut().push(tick.clone());
+        }
     });
     let summary = check_with_progress(&input, &output, "no-op", sink).unwrap();
     assert_eq!(summary.atoms_changed, 0);
