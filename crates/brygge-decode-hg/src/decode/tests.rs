@@ -13,25 +13,6 @@ use crate::Options;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// A minimal [`brygge_ir::builder::IrBuilder`], for a test that only needs to call a drop-pushing helper
-/// and then `finish()` to read back what it recorded (RFC 022 D-5a's `push_loop_drops`, for example) —
-/// no atom, no ref, nothing else.
-fn test_builder() -> brygge_ir::builder::IrBuilder {
-    brygge_ir::builder::IrBuilder::new(brygge_ir::model::ImportProvenance {
-        source: brygge_ir::model::SourceIdentity {
-            kind: brygge_ir::model::SourceKind::Hg,
-            repo_id: Vec::new(),
-            atom_id: Vec::new(),
-            signatures: Vec::new(),
-            extras: Vec::new(),
-        },
-        brygge_version: "0".into(),
-        decoder: "brygge-decode-hg".into(),
-        decoder_version: "0".into(),
-        params: std::collections::BTreeMap::new(),
-    })
-}
-
 fn hg_available() -> bool {
     Command::new("hg")
         .arg("--version")
@@ -1045,14 +1026,9 @@ fn an_unresolvable_copy_is_omitted_and_counted_never_placed_on_a_guess() {
 
 #[test]
 fn the_unresolvable_copy_record_has_the_exact_text_and_class() {
-    // RFC 022 D-5a: this record now comes from `push_loop_drops`/`add_drop`, not `loss_boundary` itself
-    // (which no longer takes the main loop's own counts at all) — built through a real `IrBuilder`,
-    // exactly as `decode_with` now does.
-    let mut b = test_builder();
-    super::push_loop_drops(&mut b, 1, 0, 0);
-    let ir = b.finish().unwrap();
-    let d = ir
-        .loss
+    let store = std::env::temp_dir().join("brygge-hg-no-such-store");
+    let lb = super::loss_boundary(&store, 0, 0, 1, 0, 0, 0);
+    let d = lb
         .dropped
         .iter()
         .find(|d| d.what == "copy sources not resolvable (1)")
@@ -1064,12 +1040,9 @@ fn the_unresolvable_copy_record_has_the_exact_text_and_class() {
          rather than placed on a guess"
     );
     // ... and is absent when there is nothing to count.
-    let mut none_builder = test_builder();
-    super::push_loop_drops(&mut none_builder, 0, 0, 0);
-    let none = none_builder.finish().unwrap();
+    let none = super::loss_boundary(&store, 0, 0, 0, 0, 0, 0);
     assert!(
         !none
-            .loss
             .dropped
             .iter()
             .any(|d| d.what.starts_with("copy sources"))
@@ -1487,20 +1460,14 @@ fn every_loss_record_the_decoder_can_produce_is_free_of_internal_references() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("phaseroots"), b"").unwrap();
     std::fs::write(dir.join("obsstore"), b"").unwrap();
-    // RFC 022 D-5a: combine `loss_boundary` (the still-end-only/before-the-loop drops) with
-    // `push_loop_drops` (the main loop's own counts) through a real builder, exactly as `decode_with`
-    // now does, so every record this crate can produce is still covered by one scan.
-    let mut b = test_builder();
-    b.set_loss(super::loss_boundary(&dir, 3, 2, 1));
-    super::push_loop_drops(&mut b, 1, 1, 1);
-    let ir = b.finish().unwrap();
+    let lb = super::loss_boundary(&dir, 3, 2, 1, 1, 1, 1);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
-        ir.loss.dropped.len() >= 9,
+        lb.dropped.len() >= 9,
         "expected every record, got {}",
-        ir.loss.dropped.len()
+        lb.dropped.len()
     );
-    for d in &ir.loss.dropped {
+    for d in &lb.dropped {
         assert!(
             !has_internal_reference(&d.what) && !has_internal_reference(&d.reason),
             "a drop carries an internal reference: {d:?}"
