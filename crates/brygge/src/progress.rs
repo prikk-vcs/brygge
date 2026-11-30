@@ -32,8 +32,8 @@ pub(crate) enum Notes {
     /// Clear the progress line and write the note (`decode`).
     Show,
     /// Ignore the event entirely (every other command: `verify --against-source`'s re-decode, `encode
-    /// git`'s check and import, `transform check` — D-6a: "a note during `verify --against-source` or
-    /// `encode git`'s check would read as if writing").
+    /// git`'s check and import, `transform check` — review 219: "a note during `verify
+    /// --against-source` or `encode git`'s check would read as if writing").
     Hide,
 }
 
@@ -247,8 +247,8 @@ pub fn sink(label: &'static str, notes: Notes) -> brygge_ir::progress::Sink {
                 );
                 crate::output::stderr_raw(&String::from_utf8_lossy(&buf));
             }
-            // `Event` is `#[non_exhaustive]`: a later addition is handled plainly, never a compile
-            // error, exactly like `phase_word`'s own wildcard arm above.
+            // `Event` is `#[non_exhaustive]`: a later variant does not fail this build, but it is
+            // ignored here, silently, until this match is updated to wire it in explicitly.
             _ => {}
         }
     })
