@@ -661,7 +661,8 @@ pub fn run_decode(
     // path, through `decode_source`'s `progress: None` arm, with no new allocation or branch cost on it
     // beyond this one `is_terminal()` call.
     let is_terminal = std::io::stderr().is_terminal();
-    let progress_sink = is_terminal.then(|| crate::progress::sink("decode"));
+    let progress_sink =
+        is_terminal.then(|| crate::progress::sink("decode", crate::progress::Notes::Show));
     let decode_result = decode_source(
         kind,
         source,
@@ -1820,7 +1821,8 @@ fn run_against_source(ir1: &Ir, repo: &Path, storage: &brygge_ir::Storage) -> Ag
     // Nothing in this function writes to stderr itself (its caller does, from the outcome returned
     // below), so the line is cleared here, right after the decode, with no further clearing needed.
     let is_terminal = std::io::stderr().is_terminal();
-    let progress_sink = is_terminal.then(|| crate::progress::sink("verify"));
+    let progress_sink =
+        is_terminal.then(|| crate::progress::sink("verify", crate::progress::Notes::Hide));
     let result = decode_source(kind, repo, &opts, storage, progress_sink);
     if is_terminal {
         crate::progress::clear_progress_line();
@@ -3198,7 +3200,8 @@ fn real_encode_git_check(
     // RFC 022 D-5a, F-3: one terminal check, reused below for the comparison too — both are part of
     // this one check phase, run in the same process, with no intervening stderr output between them.
     let is_terminal = std::io::stderr().is_terminal();
-    let progress_sink = is_terminal.then(|| crate::progress::sink("check"));
+    let progress_sink =
+        is_terminal.then(|| crate::progress::sink("check, reading", crate::progress::Notes::Hide));
     let result = decode_source(SourceKind::Git, partial, &opts, &storage, progress_sink);
     // D-5a §6: cleared before the comparison's own line starts (a fresh `Printer`, so the previous
     // line's width is not carried over) and before `fs::remove_dir_all`'s own (silent) work below.
@@ -3215,7 +3218,8 @@ fn real_encode_git_check(
             ));
         }
     };
-    let mut compare_progress = is_terminal.then(|| crate::progress::sink("check"));
+    let mut compare_progress = is_terminal
+        .then(|| crate::progress::sink("check, comparing", crate::progress::Notes::Hide));
     let comparison = match &mut compare_progress {
         Some(s) => encode_git::compare_git_target(
             ir,
@@ -3418,7 +3422,8 @@ fn run_encode_git_with_check(
             return exit::FAILURE;
         }
     };
-    let mut import_progress = is_terminal.then(|| crate::progress::sink("encode git"));
+    let mut import_progress =
+        is_terminal.then(|| crate::progress::sink("encode git", crate::progress::Notes::Hide));
     let summary = {
         #[allow(clippy::expect_used)]
         let mut stdin = child
@@ -3951,7 +3956,7 @@ pub fn run_transform(
             &input,
             &output_decoded,
             name,
-            crate::progress::sink("transform check"),
+            crate::progress::sink("transform check", crate::progress::Notes::Hide),
         )
     } else {
         brygge_ir::transform::check(&input, &output_decoded, name)

@@ -599,7 +599,11 @@ fn write_stream_reports_progress_once_per_atom_in_order() {
     let ir = builder.finish().unwrap();
     let mut out = Vec::new();
     let mut calls: Vec<(Phase, u64, Option<u64>)> = Vec::new();
-    let mut on_progress = |tick: &Tick| calls.push((tick.phase, tick.done, tick.total));
+    let mut on_progress = |event: &Event| {
+        if let Event::Progress(tick) = event {
+            calls.push((tick.phase, tick.done, tick.total));
+        }
+    };
     let summary = write_stream(&ir, &[0u8; 32], &mut out, Some(&mut on_progress)).unwrap();
     assert_eq!(summary.commits, 3);
     assert_eq!(

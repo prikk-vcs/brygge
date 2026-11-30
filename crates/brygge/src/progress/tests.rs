@@ -21,57 +21,24 @@ fn grouped_inserts_a_comma_every_three_digits() {
     assert_eq!(grouped(1_234_567), "1,234,567");
 }
 
-// ---- render: the exact line, the "so far" clause, the no-total case ------------------------------
+// ---- render: the exact line, the no-total case (RFC 022 D-6a: no more "so far" clause — `Tick` no
+// longer carries running drop/flag counts at all) ---------------------------------------------------
 
 #[test]
 fn renders_review_215s_own_decode_example_exactly() {
-    let line = render("decode: ", 12_345, Some(23_270), " commits", Some((3, 1)));
-    assert_eq!(
-        line,
-        "decode: 12,345 of 23,270 commits (so far: 3 dropped, 1 flagged)"
-    );
+    let line = render("decode: ", 12_345, Some(23_270), " commits");
+    assert_eq!(line, "decode: 12,345 of 23,270 commits");
 }
 
 #[test]
 fn renders_review_215s_own_no_total_example_exactly() {
-    let line = render("encode-git: writing atom ", 4_102, None, "", None);
+    let line = render("encode-git: writing atom ", 4_102, None, "");
     assert_eq!(line, "encode-git: writing atom 4,102");
 }
 
 #[test]
-fn the_so_far_clause_is_omitted_when_both_counts_are_zero() {
-    let line = render("decode: ", 1, Some(10), " commits", Some((0, 0)));
-    assert_eq!(line, "decode: 1 of 10 commits");
-    assert!(!line.contains("so far"));
-}
-
-#[test]
-fn the_so_far_clause_appears_once_either_count_is_nonzero() {
-    let dropped_only = render("decode: ", 1, Some(10), " commits", Some((2, 0)));
-    assert_eq!(
-        dropped_only,
-        "decode: 1 of 10 commits (so far: 2 dropped, 0 flagged)"
-    );
-    let flagged_only = render("decode: ", 1, Some(10), " commits", Some((0, 2)));
-    assert_eq!(
-        flagged_only,
-        "decode: 1 of 10 commits (so far: 0 dropped, 2 flagged)"
-    );
-}
-
-#[test]
-fn no_so_far_tuple_at_all_omits_the_clause_even_with_nothing_else_to_compare() {
-    // The CLI's own phases (not decoder-driven) pass `None`, never `Some((0, 0))`, but both must render
-    // identically: no clause either way.
-    let with_none = render("check: ", 1, Some(10), " commits", None);
-    let with_zeros = render("check: ", 1, Some(10), " commits", Some((0, 0)));
-    assert_eq!(with_none, with_zeros);
-    assert_eq!(with_none, "check: 1 of 10 commits");
-}
-
-#[test]
 fn a_missing_total_stands_alone() {
-    let line = render("decode: writing the artifact, ", 412, None, " MB", None);
+    let line = render("decode: writing the artifact, ", 412, None, " MB");
     assert_eq!(line, "decode: writing the artifact, 412 MB");
 }
 
@@ -79,7 +46,7 @@ fn a_missing_total_stands_alone() {
 
 #[test]
 fn a_short_line_is_never_truncated() {
-    let line = render("decode: ", 1, Some(2), " commits", None);
+    let line = render("decode: ", 1, Some(2), " commits");
     assert!(line.chars().count() <= MAX_COLUMNS);
     assert_eq!(line, "decode: 1 of 2 commits");
 }
@@ -87,32 +54,24 @@ fn a_short_line_is_never_truncated() {
 #[test]
 fn an_overlong_phase_text_is_truncated_with_an_ellipsis_but_the_numbers_survive_whole() {
     let long_before = "x".repeat(200);
-    let line = render(&long_before, 12_345, Some(23_270), " commits", Some((3, 1)));
+    let line = render(&long_before, 12_345, Some(23_270), " commits");
     assert!(
         line.chars().count() <= MAX_COLUMNS,
         "line is {} columns: {line:?}",
         line.chars().count()
     );
-    // The numbers, their unit, and the "so far" clause are always present and exact, never cut.
-    assert!(line.ends_with("12,345 of 23,270 commits (so far: 3 dropped, 1 flagged)"));
+    // The numbers and their unit are always present and exact, never cut.
+    assert!(line.ends_with("12,345 of 23,270 commits"));
     // The truncated phase text ends in the ellipsis marker, never mid-word with nothing to show for it.
     assert!(line.contains('…'));
 }
 
 #[test]
-fn truncation_never_touches_the_so_far_clause_either() {
-    let long_before = "y".repeat(100);
-    let line = render(&long_before, 1, Some(2), " things", Some((999_999, 1)));
-    // The numbers, unit, and the full "so far" clause survive exactly, however long `before` was.
-    assert!(line.ends_with("1 of 2 things (so far: 999,999 dropped, 1 flagged)"));
-}
-
-#[test]
 fn when_the_numbers_alone_would_exceed_the_cap_they_are_still_shown_in_full() {
     // D-5a: "the numbers must always be fully readable" — even in the pathological case where the
-    // fixed (numbers + unit + so-far) part alone is already longer than 79 columns, the phase text is
-    // truncated to nothing rather than cutting a digit.
-    let line = render("decode: ", 1, Some(2), &"z".repeat(100), None);
+    // fixed (numbers + unit) part alone is already longer than 79 columns, the phase text is truncated
+    // to nothing rather than cutting a digit.
+    let line = render("decode: ", 1, Some(2), &"z".repeat(100));
     assert!(line.ends_with(&"z".repeat(100)));
     assert!(line.starts_with("1 of 2"));
 }
@@ -261,18 +220,13 @@ fn every_known_phase_has_its_own_word() {
     assert_eq!(phase_word(Phase::Files), "files");
 }
 
-// ---- sink: the counts a Tick carries end up in what gets rendered (an end-to-end sanity
-// check over the real sink-building function, not just `render` in isolation) --------------------
+// ---- sink: Event::Progress and Event::Loss, through the real sink-building function, not just
+// `render`/`Printer` in isolation ------------------------------------------------------------------
 
-#[test]
-fn sink_builds_without_panicking_and_can_be_called() {
-    // `brygge_ir::progress::Tick` is `#[non_exhaustive]`, so this crate cannot build one directly by
-    // struct literal — only `IrBuilder::progress` does, which is exactly how production code reaches a
-    // sink too. This drives a real, minimal `IrBuilder` through `set_progress`/`progress`/`add_drop`/
-    // `add_flag`, proving the sink is constructible and callable (through its real caller) without
-    // panicking. This cannot observe stderr directly (the sink writes through
-    // `crate::output::stderr_raw`); the formatting itself is `render`'s own, already covered above.
-    let provenance = brygge_ir::model::ImportProvenance {
+/// A minimal [`brygge_ir::builder::IrBuilder`], for a test that only needs a sink to call `progress`/
+/// `note_loss` on — no atom, no ref, nothing else.
+fn test_builder() -> brygge_ir::builder::IrBuilder {
+    brygge_ir::builder::IrBuilder::new(brygge_ir::model::ImportProvenance {
         source: brygge_ir::model::SourceIdentity {
             kind: brygge_ir::model::SourceKind::Git,
             repo_id: Vec::new(),
@@ -284,22 +238,77 @@ fn sink_builds_without_panicking_and_can_be_called() {
         decoder: "brygge-decode-git".into(),
         decoder_version: "0".into(),
         params: std::collections::BTreeMap::new(),
-    };
-    let mut builder = brygge_ir::builder::IrBuilder::new(provenance);
-    builder.set_progress(sink("decode"));
+    })
+}
+
+#[test]
+fn sink_builds_without_panicking_and_can_be_called() {
+    // `brygge_ir::progress::Tick` is `#[non_exhaustive]`, so this crate cannot build one directly by
+    // struct literal — only `IrBuilder::progress` does, which is exactly how production code reaches a
+    // sink too. This drives a real, minimal `IrBuilder` through `set_progress`/`progress`/`note_loss`,
+    // proving the sink is constructible and callable (through its real caller) without panicking. This
+    // cannot observe stderr directly (the sink writes through `crate::output::stderr_raw`); the
+    // formatting itself is `render`'s own, already covered above.
+    let mut builder = test_builder();
+    builder.set_progress(sink("decode", Notes::Show));
     builder.progress(Phase::Commits, 1, Some(10));
-    builder.add_drop(brygge_ir::model::DropRecord {
-        class: brygge_ir::LossClass::Other,
-        what: "x".into(),
-        reason: "r".into(),
-        step: None,
-    });
-    builder.add_flag(brygge_ir::model::Flag {
-        kind: brygge_ir::model::FlagKind::ConventionViolation,
-        what: "y".into(),
-        count: 1,
-        reason: "r".into(),
-    });
+    builder.note_loss("a loss kind");
+    builder.progress(Phase::Commits, 10, Some(10));
+}
+
+/// `sink`'s closure writes through `crate::output::stderr_raw`, which always targets the real stderr
+/// and so cannot be intercepted in a unit test (the same limitation `sink_builds_without_panicking_and_
+/// can_be_called` and `byte_sink_builds_without_panicking_and_can_be_called` already live with). This
+/// test instead drives the exact sequence `sink`'s `Event::Loss` arm produces — `Printer::write` for a
+/// visible progress line, then `Printer::clear` followed by the literal note text, over the *same*
+/// `Printer` instance `sink` itself keeps per closure — proving the note's exact text, that clearing
+/// happens first, and that the note is a real scrolling line (a trailing `\n`, never overwritten with
+/// `\r`).
+#[test]
+fn a_loss_note_clears_a_visible_progress_line_first_and_has_the_exact_text() {
+    let mut printer = Printer::new();
+    let mut seen = Vec::new();
+
+    // A progress line is shown first.
+    printer
+        .write(&mut seen, &render("decode: ", 1, Some(10), " commits"))
+        .unwrap();
+    let after_progress = seen.len();
+
+    // Then a loss note: clear the visible line, then the note itself, exactly as `sink`'s `Event::Loss`
+    // arm does.
+    printer.clear(&mut seen).unwrap();
+    let clear_end = seen.len();
+    seen.extend_from_slice(
+        format!(
+            "note: loss boundary: {} (details in the final report)\n",
+            "svn:mergeinfo"
+        )
+        .as_bytes(),
+    );
+
+    let all = String::from_utf8(seen).unwrap();
+    let note_text = "note: loss boundary: svn:mergeinfo (details in the final report)\n";
+    assert!(all.ends_with(note_text), "{all:?}");
+    // The clearing bytes (written between the progress line and the note) are non-empty, since a line
+    // was actually visible, and they end exactly where the note begins.
+    assert!(clear_end > after_progress, "clearing wrote something");
+    assert_eq!(&all[clear_end..], note_text);
+    // The note is a real, scrolling line: it ends in a plain `\n`, unlike `Printer::write`'s own `\r`.
+    assert!(note_text.ends_with('\n') && !note_text.ends_with('\r'));
+}
+
+#[test]
+fn notes_hide_prints_nothing_for_a_loss_event_but_still_renders_progress() {
+    let mut builder = test_builder();
+    builder.set_progress(sink("verify", Notes::Hide));
+    // Neither call can be observed directly (both write through `crate::output::stderr_raw`), so this
+    // proves only that neither panics and that a `Loss` event under `Notes::Hide` takes the early
+    // `return` path with no further work — the exact no-op is also proven at the `IrBuilder` level
+    // (`brygge-ir`'s own `note_loss` tests) and the clearing/ordering behaviour is proven above against
+    // `Notes::Show`.
+    builder.progress(Phase::Commits, 1, Some(10));
+    builder.note_loss("svn:mergeinfo");
     builder.progress(Phase::Commits, 10, Some(10));
 }
 

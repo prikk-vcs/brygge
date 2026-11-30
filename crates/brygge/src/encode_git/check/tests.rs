@@ -686,7 +686,11 @@ fn compare_git_target_reports_one_call_per_atom_in_order() {
     let base = baseline_with_a_dead_line();
     let (result, refs) = result_with_a_dead_line(&base, true);
     let mut calls: Vec<(Phase, u64, Option<u64>)> = Vec::new();
-    let mut on_progress = |tick: &Tick| calls.push((tick.phase, tick.done, tick.total));
+    let mut on_progress = |event: &Event| {
+        if let Event::Progress(tick) = event {
+            calls.push((tick.phase, tick.done, tick.total));
+        }
+    };
     match compare_git_target(
         &base.artifact,
         &DIGEST,
