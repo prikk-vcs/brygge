@@ -24,6 +24,17 @@ use crate::mainline;
 use crate::rcs::{RcsFile, RevNum};
 use crate::{DECODER, Error, Options, Source, decoder_version, floor, scan, symbols};
 
+/// RFC 022 D-6a §3: the label for [`BranchStats::records`]'s "parent line not imported" drop — the CVS
+/// form with two numbers, `format!("{BLOCKED_LABEL} ({b} branches, {r} revisions)")`. Noted once through
+/// [`IrBuilder::note_loss`] the first time the per-file loop's `stats.count_excluded` call grows
+/// `BranchStats::blocked_revisions` for the current revision. Byte-identical to the record's own `what`
+/// without its trailing counts.
+const BLOCKED_LABEL: &str = "CVS branches whose parent line is not imported";
+/// RFC 022 D-6a §3: as [`BLOCKED_LABEL`], for vendor-branch revisions after the vendor branch was
+/// cleared — a counted kind, one number.
+const VENDOR_REVISIONS_LABEL: &str =
+    "CVS vendor-branch revisions after the vendor branch was cleared";
+
 /// The IR mode for a CVS file (CVS/RCS carries no Unix exec bit; binary `-kb` is content, not mode).
 const MODE_REGULAR: u32 = 0o100_644;
 
@@ -230,7 +241,15 @@ fn decode_with(
                     None => filerevs.push(fr),
                 }
             } else {
+                let blocked_before = stats.blocked_revisions;
+                let vendor_before = stats.vendor_revisions;
                 stats.count_excluded(f, num, opts.reconstruct_refs);
+                if stats.blocked_revisions > blocked_before {
+                    builder.note_loss(BLOCKED_LABEL);
+                }
+                if stats.vendor_revisions > vendor_before {
+                    builder.note_loss(VENDOR_REVISIONS_LABEL);
+                }
             }
         }
         builder.progress(
@@ -438,16 +457,10 @@ fn decode_with(
         }
     }
 
-    // RFC 022 D-5a: `set_loss` carries the static drops plus `ref_stats`'s two records, which are decided
-    // only once `add_refs` has run (after both main loops and the branch-building loop, needing the
-    // complete `rev_to_atom`/`imported_branches` state). `stats` (`BranchStats`) is different: every
-    // field its `records()` reads is fully decided by the end of the first main loop above (the per-file
-    // pass) with no dependency on anything after it, so its records go through `add_drop` instead, right
-    // below — never through this `set_loss` call, which would otherwise duplicate them. Calling
-    // `add_drop` after `set_loss` keeps this safe regardless of which was chronologically decided first:
-    // `IrBuilder::finish`'s canonical sort of the drop list is a pure function of each record's own
-    // content, never of insertion order (review 098 Q2).
     let mut boundary = loss.into_boundary();
+    boundary
+        .dropped
+        .extend(stats.records(opts.reconstruct_refs));
     if ref_stats.branch_symbols_not_reconstructed > 0 {
         boundary.dropped.push(DropRecord {
             class: LossClass::Other,
@@ -487,9 +500,6 @@ fn decode_with(
         });
     }
     builder.set_loss(boundary);
-    for record in stats.records(opts.reconstruct_refs) {
-        builder.add_drop(record);
-    }
 
     if approximate > 0 {
         builder.add_flag(Flag {
@@ -602,7 +612,7 @@ impl BranchStats {
         if !self.blocked.is_empty() {
             out.push(rec(
                 format!(
-                    "CVS branches whose parent line is not imported ({} branches, {} revisions)",
+                    "{BLOCKED_LABEL} ({} branches, {} revisions)",
                     self.blocked.len(),
                     self.blocked_revisions
                 ),
@@ -613,10 +623,7 @@ impl BranchStats {
         }
         if self.vendor_revisions > 0 {
             out.push(rec(
-                format!(
-                    "CVS vendor-branch revisions after the vendor branch was cleared ({} revisions)",
-                    self.vendor_revisions
-                ),
+                format!("{VENDOR_REVISIONS_LABEL} ({} revisions)", self.vendor_revisions),
                 "vendor branches are imported as the main line while they are the default; their later \
                  imports are not reconstructed as a branch",
             ));
