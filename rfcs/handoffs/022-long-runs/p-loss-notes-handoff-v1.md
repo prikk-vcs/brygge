@@ -49,7 +49,10 @@ pub type Sink = Box<dyn FnMut(&Event)>;
 - **hg:** unresolved copies; copies onto an existing path; unrepresentable offsets;
 - **SVN spine:** `svn:mergeinfo`; the working-copy hints; custom properties; empty directories; unparseable dates;
 - **`--branch-lines`:** the same five, plus paths outside the layout, plus revisions with no branch change;
-- **CVS:** its two branch-statistics kinds.
+- **CVS** (corrected in review 222; "two" was the architect's miscount): the kinds `BranchStats::count_excluded`
+  counts inside the per-file loop. Without `--reconstruct-refs`: branch revisions not imported. With it: revisions
+  on unnamed branches, and vendor-branch revisions. The blocked and missing-point kinds are decided before the
+  loop, so they get no note.
 
 **How each label is made:**
 - **one `const <NAME>_LABEL: &str` per kind,** in that decoder;
