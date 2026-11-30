@@ -291,21 +291,38 @@ fn an_honest_no_op_edit_passes_check_as_a_zero_change_step() {
     );
 }
 
-/// RFC 022 D-5a, F-3: `check_with_progress`'s callback sees exactly one `(done, total)` call per
-/// `input.ir.atoms` entry, in order, `total` fixed at `input.ir.atoms.len()` throughout — proven over
-/// `richer_decoded_fixture`'s three atoms, an honest no-op transform (so every rule still holds and
-/// `check_with_progress` reaches `Ok`, walking the whole loop).
+/// RFC 022 D-5a, F-3 (review 218, batch P P-1): `check_with_progress`'s `sink` sees exactly one
+/// [`Tick`] per `input.ir.atoms` entry, in order, each with `phase` [`Phase::Atoms`] and `total` fixed at
+/// `Some(input.ir.atoms.len())` throughout — proven over `richer_decoded_fixture`'s three atoms, an
+/// honest no-op transform (so every rule still holds and `check_with_progress` reaches `Ok`, walking the
+/// whole loop).
 #[test]
 fn check_with_progress_reports_one_call_per_atom_in_order() {
     let input = richer_decoded_fixture();
     let edit = Edit::begin(&input, "no-op", "1.0.0", BTreeMap::new());
     let output_ir = edit.finish().unwrap();
     let output = from_bytes(&to_bytes(&output_ir)).unwrap();
-    let mut calls: Vec<(u64, u64)> = Vec::new();
-    let mut on_progress = |done: u64, total: u64| calls.push((done, total));
-    let summary = check_with_progress(&input, &output, "no-op", Some(&mut on_progress)).unwrap();
+    let calls: std::rc::Rc<std::cell::RefCell<Vec<Tick>>> =
+        std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let calls_for_sink = calls.clone();
+    let sink: Sink = Box::new(move |tick: &Tick| {
+        calls_for_sink.borrow_mut().push(tick.clone());
+    });
+    let summary = check_with_progress(&input, &output, "no-op", sink).unwrap();
     assert_eq!(summary.atoms_changed, 0);
-    assert_eq!(calls, vec![(1, 3), (2, 3), (3, 3)]);
+    let seen: Vec<(Phase, u64, Option<u64>)> = calls
+        .borrow()
+        .iter()
+        .map(|t| (t.phase, t.done, t.total))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (Phase::Atoms, 1, Some(3)),
+            (Phase::Atoms, 2, Some(3)),
+            (Phase::Atoms, 3, Some(3)),
+        ]
+    );
 }
 
 /// `check` itself (no progress) must still take exactly today's compiled path: calling it directly, with

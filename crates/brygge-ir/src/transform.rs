@@ -14,6 +14,7 @@ use crate::model::{
     AtomId, ChangeAtom, ChangedPart, Content, CopyRecord, LossClass, PathOp, RefKind, RefRecord,
     SourceIdentity,
 };
+use crate::progress::{Phase, Sink, Tick};
 use crate::status::EpistemicStatus;
 
 /// What stopped [`check`] from accepting `output` as an honest transform of `input`: the first rule it
@@ -190,19 +191,38 @@ pub fn check(
     output: &Decoded,
     name: &str,
 ) -> std::result::Result<StepSummary, Violation> {
-    check_with_progress(input, output, name, None)
+    check_impl(input, output, name, None)
 }
 
-/// As [`check`], additionally reporting progress through `on_progress` (RFC 022 D-5a, F-3): called once
-/// per `input.ir.atoms` entry, in order, as `(done, total)` with `total == input.ir.atoms.len()` — review
-/// 098 Q3's cheapest of all the phases, since the total is already known with no extra work. `check`
-/// itself is a thin wrapper calling this with `None`, so today's compiled path (no callback, no
-/// branching cost beyond one `is_none` check per atom) is unchanged (the same discipline `decode`'s own
-/// `decode_with_progress` split uses). Reported once per atom regardless of whether that atom turns out
-/// to be matched or removed — `on_progress` states only "which atom of `input` is being checked now", the
-/// same loop position [`check`]'s own main per-atom pass walks, never a second, narrower count.
-#[allow(clippy::too_many_lines)]
+/// As [`check`], additionally reporting progress through `sink` (RFC 022 D-5a, F-3; review 218, batch P
+/// P-1): called once per `input.ir.atoms` entry, in order, as a [`Tick`] with `phase` [`Phase::Atoms`] and
+/// `total == Some(input.ir.atoms.len())` — review 098 Q3's cheapest of all the phases, since the total is
+/// already known with no extra work. Takes the one progress shape every callback in this workspace now
+/// takes (`brygge_ir::progress::Sink`, not a bespoke `(u64, u64)` pair) — `Tick` is `#[non_exhaustive]`,
+/// so `sink` is built with [`Tick::new`], never a struct literal, from outside `brygge_ir` itself.
+/// [`check`] itself is a thin wrapper calling the shared body below with no callback at all, so today's
+/// compiled path (no callback, no branching cost beyond one `is_none` check per atom) is unchanged (the
+/// same discipline `decode`'s own `decode_with_progress` split uses). Reported once per atom regardless
+/// of whether that atom turns out to be matched or removed — the tick states only "which atom of `input`
+/// is being checked now", the same loop position [`check`]'s own main per-atom pass walks, never a
+/// second, narrower count.
 pub fn check_with_progress(
+    input: &Decoded,
+    output: &Decoded,
+    name: &str,
+    mut sink: Sink,
+) -> std::result::Result<StepSummary, Violation> {
+    let mut cb = move |done: u64, total: u64| {
+        sink(&Tick::new(Phase::Atoms, done, Some(total)));
+    };
+    check_impl(input, output, name, Some(&mut cb))
+}
+
+/// The shared body [`check`] and [`check_with_progress`] both call, taking the private, pre-`Tick`
+/// `(done, total)` shape internally (the same split `decode_with`/`decode_with_progress` use in each
+/// decoder's own `decode.rs`) — the public functions differ only in whether a real callback is given.
+#[allow(clippy::too_many_lines)]
+fn check_impl(
     input: &Decoded,
     output: &Decoded,
     name: &str,
