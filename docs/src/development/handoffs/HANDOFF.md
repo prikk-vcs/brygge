@@ -386,10 +386,6 @@ the team inherits the reasoning, not just the TODO. `ROADMAP.md` is authoritativ
 - **SVN reads dumpfiles of every form** (fulltext, `--deltas`, `svnrdump`), and svndiff 1/2 are refused by name. **CVS reads a local repository**;
   `:pserver:` is refused.
 - **Git SHA-256 repositories are refused** until the Git dependency reads them.
-- **Peak memory is O(content)**: the IR *is* the content. Ceilings refuse rather than exhaust, but nothing
-  streams: RFC 010 increments 2 and 4 are deferred by measurement.
-- **No progress reporting or cancellation.** Interrupting a decode is safe (the artifact write is atomic),
-  but it produces nothing.
 - The threat model is the living document, revisited every release (v0.3 for 0.1.0, v0.4 for 0.1.1, v0.5 for 0.2.0, v0.6 for 0.3.0, v0.7 for 0.3.1, v0.8 for 0.4.0, v0.9 for 0.5.0, v0.10 for 0.6.0, v0.11 for 0.7.0, re-verified for 0.7.1, v0.12 for 0.8.0, v0.13 for 0.8.1, v0.14 for 0.9.0, v0.15 for 0.10.0).
 
 ---
