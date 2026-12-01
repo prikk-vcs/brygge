@@ -42,7 +42,7 @@ pub use model::{
     FlagKind, Identity, ImportProvenance, Ir, LossBoundary, LossClass, MetadataClaims, PathOp,
     RefKind, RefRecord, Signature, SourceIdentity, SourceKind, Text, Time, TransformRecord,
 };
-pub use progress::{Phase, Sink, Tick};
+pub use progress::{Event, Phase, Sink, Tick};
 pub use status::{Derivation, DerivationKind, EpistemicStatus};
 pub use version::ContractVersion;
 
