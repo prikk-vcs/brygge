@@ -130,12 +130,9 @@ module style (`foo.rs` + `foo/`, no `mod.rs`), tests as siblings (`#[cfg(test)] 
 | What a crate is and how it's bounded | `crates/*/README.md` |
 | Decoder memory/time measurement | `tools/bench/README.md` |
 
-**The RFC set** (`rfcs/README.md` is authoritative): **in `done/`, implemented in 0.1.0:** 001 IR
-foundations · 002 honesty & provenance · 003 determinism, format & versioning · 004 Git decoder · 005
-Mercurial decoder · 006 Subversion decoder · 007 CVS decoder · 009 dependency & supply-chain policy · 011
-the IR contract re-cut (contract 0.2.0) · and 000, the RFC lifecycle policy. **Accepted:** 010 bounded
-memory & streaming (increment 1 shipped in 0.1.0; increments 3, 3b and 5 in 0.2.0; increments 2 and 4
-deferred by measurement) · 012 release automation · 013 source reach (0.3.0, in progress). **008 is reserved** for the
+**The RFC set** (`rfcs/README.md` is authoritative): **in `done/`:** 000, the RFC lifecycle policy, and 001 to
+007, 009, 011 and 013 to 022, each implemented in the release its Done line names. **Accepted:** 010 bounded memory
+& streaming (increments 1, 3, 3b and 5 shipped; 2 and 4 deferred by measurement) · 012 release automation. **008 is reserved** for the
 Track-B prikk-encoder RFC; its design begins when prikk's import foundations exist (§8).
 
 ## 6. Governance and method (unchanged by the handover)
