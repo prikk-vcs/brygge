@@ -46,6 +46,8 @@ Proposed (2026-11-27) by the architect. It follows the owner's rulings of
 - no `unsafe`, so no signal-handling dependency (199);
 - the watchdog design, accepted after the verification that overturned the lifeline (200).
 
+**Done (2026-12-01): implemented in 0.11.0.**
+
 ## Summary
 
 It builds the two external-design requirements that were never built:

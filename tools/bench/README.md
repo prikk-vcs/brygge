@@ -737,6 +737,20 @@ per binary; the table gives the median of three for each.
 | 0.10.0 | fish-shell | 991,301,349 B | 49,707 ms (+0.0%) | 436,484 KiB (−0.5%) | 9,238 ms (−3.4%) | 80,892 KiB (+2.1%) |
 | 0.10.0 | tortoisehg-thg | 336,240,069 B | 68,299 ms (−2.1%) | 256,808 KiB (+1.0%) | 3,373 ms (−5.1%) | 56,648 KiB (+0.4%) |
 
+Six runs, all of one binary's three then all of the other's (0.10.0, 0.10.0, 0.10.0, 0.11.0, 0.11.0, 0.11.0) in one
+sitting on one machine, `uptime`'s 1-minute average checked immediately before each binary's leg: 10.09 before
+0.10.0's, 4.28 before 0.11.0's — both comfortably under 16, so **no leg is load-confounded.** Three runs per
+binary; the table gives the median of three for each.
+
+| Release | Repository | Artifact size | Decode time (median) | Decode peak RSS (median) | `verify` time (median) | `verify` peak RSS (median) |
+|---|---|---:|---:|---:|---:|---:|
+| 0.10.0 | eza | 10,727,410 B | 1,158 ms | 106,696 KiB | 144 ms | 17,104 KiB |
+| 0.10.0 | fish-shell | 991,301,349 B | 47,279 ms | 435,784 KiB | 9,301 ms | 80,712 KiB |
+| 0.10.0 | tortoisehg-thg | 336,240,069 B | 67,614 ms | 257,308 KiB | 3,330 ms | 56,308 KiB |
+| 0.11.0 | eza | 10,727,410 B | 1,148 ms (−0.9%) | 106,916 KiB (+0.2%) | 131 ms (−9.0%) | 17,236 KiB (+0.8%) |
+| 0.11.0 | fish-shell | 991,301,349 B | 47,901 ms (+1.3%) | 436,296 KiB (+0.1%) | 8,933 ms (−4.0%) | 80,568 KiB (−0.2%) |
+| 0.11.0 | tortoisehg-thg | 336,240,068 B | 66,634 ms (−1.5%) | 257,592 KiB (+0.1%) | 3,310 ms (−0.6%) | 56,420 KiB (+0.2%) |
+
 **The worst adverse swing is eza's `verify` peak RSS at +4.9%, well under the 10% gate.** No figure moved by a
 multiple, the shape a real regression would show. **Judgment: no stop, no regression.**
 

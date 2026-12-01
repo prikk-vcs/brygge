@@ -8,6 +8,40 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-01
+
+**Long runs.** A long `decode`, `encode git`, `transform` or `verify --against-source` can now be stopped
+cleanly: after Ctrl-C, `kill -9` or the out-of-memory killer, none of brygge's temporary files are left behind,
+and one sentence says what was removed. A stop that ends every brygge process at once, such as a power loss, is
+named by the next run in the same directory, never deleted. When stderr is a terminal, a progress line shows
+how far each long phase has come, and `decode` notes each kind of loss as it first meets it. The final report
+is unchanged, and remains the authority. Nothing that reads brygge's output changes: artifacts, reports, machine
+output and exit codes are as in 0.10.0, and the IR contract stays 0.4.0. Install with `cargo install --locked
+brygge`, or download a binary from the GitHub release.
+
+The detailed changes that made up 0.11.0 follow.
+
+### Added
+
+- A clean stop for `decode`, `encode git`, `transform` and `verify --against-source`: however brygge ends, its
+  temporary files and `encode git`'s partial repository are removed, and one sentence on stderr says what was
+  removed and what was not. A stop that no program can catch is named on the next run in that directory, and
+  never deleted (RFC 022 D-1 to D-4).
+- A progress line on stderr, only when stderr is a terminal: decoding, writing the artifact, `encode git`'s
+  import and its check, `transform`'s check, and `verify --against-source`'s re-decode (D-5).
+- `decode` notes each kind of loss once, as it first meets it: `note: loss boundary: <label> (details in the
+  final report)` (D-6a).
+- Library API, additive: `brygge_ir::progress` (`Event`, `Tick`, `Phase`, `Sink`), also re-exported at the
+  crate root; `IrBuilder::set_progress`, `progress` and `note_loss`; `decode_with_progress` in each decoder
+  crate; `brygge_ir::transform::check_with_progress`. Every existing function is unchanged.
+
+### Changed
+
+- Each of those four commands starts one helper process, its watchdog, which ends with brygge. It is an
+  internal entry, not a command, and refuses to run on its own.
+- The exit status of a stopped run is documented: the operating system's own (130 after Ctrl-C and 143 after
+  SIGTERM on Unix). `40` stays reserved and unused (D-7).
+
 ## [0.10.0] — 2026-11-27
 
 **Git submodules.** brygge now decodes Git repositories that contain submodules, which it refused until

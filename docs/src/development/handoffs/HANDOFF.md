@@ -5,7 +5,7 @@ map: what brygge is, the state at handover, the invariants you must never regres
 lives, how to build and gate it, and the prioritized backlog. Everything it references is in this
 repository; nothing load-bearing lives only in someone's head.
 
-**Date of handover:** 2026-09-12. **Updated for the 0.10.0 release, 2026-11-27.** **State:** brygge
+**Date of handover:** 2026-09-12. **Updated for the 0.11.0 release, 2026-12-01.** **State:** brygge
 **0.1.0 is released**: the decode → IR half for all four named sources, on IR contract **0.2.0**.
 **0.1.1** added Windows support and the release workflow (RFC 012), **0.2.0** bounds long Git and
 CVS histories (RFC 010), **0.3.0** reaches SVN delta dumps, Mercurial's hashed store paths and CVS branch
@@ -33,7 +33,13 @@ container, and `--layout-trunk .` decodes a repository with no layout as one lin
 submodules: a Git repository with a submodule, refused until now, decodes with each submodule carried as
 a pinned reference (its path and the commit id it pins), never its own repository; `encode git` writes
 it back and checks it; artifacts are now contract **0.4.0**, and every existing atom keeps its id across
-the bump (threat model v0.15). All gates are green, and CI enforces them on the declared MSRV. The
+the bump (threat model v0.15). **0.11.0** carries long runs: a stop, by brygge's own watchdog, removes
+its temporary files and `encode git`'s partial repository on every death of the process, including a
+signal and the out-of-memory killer, and says what was removed in one sentence; a stop no program can
+catch is named by the next run, never deleted; `decode`, writing the artifact, `encode git`'s import and
+check, `transform`'s check, and `verify --against-source`'s re-decode show a progress line on a terminal;
+`decode` notes each kind of loss once, as it is first met (threat model v0.16). All gates are green, and
+CI enforces them on the declared MSRV. The
 encode → prikk half waits on prikk's import foundations (see §8).
 
 ---
@@ -386,7 +392,7 @@ the team inherits the reasoning, not just the TODO. `ROADMAP.md` is authoritativ
 - **SVN reads dumpfiles of every form** (fulltext, `--deltas`, `svnrdump`), and svndiff 1/2 are refused by name. **CVS reads a local repository**;
   `:pserver:` is refused.
 - **Git SHA-256 repositories are refused** until the Git dependency reads them.
-- The threat model is the living document, revisited every release (v0.3 for 0.1.0, v0.4 for 0.1.1, v0.5 for 0.2.0, v0.6 for 0.3.0, v0.7 for 0.3.1, v0.8 for 0.4.0, v0.9 for 0.5.0, v0.10 for 0.6.0, v0.11 for 0.7.0, re-verified for 0.7.1, v0.12 for 0.8.0, v0.13 for 0.8.1, v0.14 for 0.9.0, v0.15 for 0.10.0).
+- The threat model is the living document, revisited every release (v0.3 for 0.1.0, v0.4 for 0.1.1, v0.5 for 0.2.0, v0.6 for 0.3.0, v0.7 for 0.3.1, v0.8 for 0.4.0, v0.9 for 0.5.0, v0.10 for 0.6.0, v0.11 for 0.7.0, re-verified for 0.7.1, v0.12 for 0.8.0, v0.13 for 0.8.1, v0.14 for 0.9.0, v0.15 for 0.10.0, v0.16 for 0.11.0).
 
 ---
 

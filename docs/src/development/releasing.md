@@ -51,12 +51,10 @@ Do these once, before the first automated release. Each is reversible in the sam
    - **the architect** assembles the cut commit: the version bump in `Cargo.toml` (the workspace version
      and the workspace dependency versions); `CHANGELOG.md`: `[Unreleased]` → `[X.Y.Z] — <date>`, headed
      by the release notes; status lines, where they name a version;
-   - **the dev team runs the deep mutation depth** (`BRYGGE_MUTATION_DEPTH=deep cargo test --workspace
-     --release --locked -- --test-threads=4`, built first and then run under the same memory cap
-     `mutation.yml` uses; the pinned thread count matters, because the cap covers the whole test process) locally, for every parser crate,
-     and records the iterations, the time, and any finding in the cut request (RFC 014). This is a
-     recorded step of the prep, not a new CI gate — `mutation.yml` already runs the same depth on every
-     push that touches a parser or `verify`'s own checks;
+   - **the dev team records the deep mutation depth's result** (RFC 014): the `Mutation (deep)` workflow's run
+     on the release commit, which the version bump's `Cargo.lock` change starts. It runs every parser crate at
+     `BRYGGE_MUTATION_DEPTH=deep` under `mutation.yml`'s memory cap, so it is not re-run locally (HANDOFF §7).
+     Record its run id, iterations and time in the cut request. A finding stops the cut;
    - **the dev team runs the real corpus** (review 111 N-2; the method, review 127 F-2), on the release
      commit, **when a decoder, `brygge-ir`'s reader, writer or content store, or the CLI's decode path
      changed since the previous release:** `tools/fixtures.sh fetch` (fetches whatever is missing, then
