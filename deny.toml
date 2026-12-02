@@ -6,8 +6,10 @@ yanked = "deny"
 
 [licenses]
 version = 2
-# brygge is Apache-2.0; dependencies must be permissively licensed. A copyleft C library (e.g. libgit2)
-# is deliberately excluded here (RFC 009 D-5) and would need explicit owner sign-off to add.
+# The owner's rule (2026-12-02): brygge is Apache-2.0, and stays so. A dependency is permissively licensed,
+# or MPL-2.0; **GPL and LGPL, in any version, never.** This allow-list enforces it: a licence not listed
+# fails `cargo deny check`. Adding a licence to it is the owner's decision. (libgit2, which is GPL-2.0 with a
+# linking exception, is also banned by name below, RFC 009 D-5.)
 allow = [
     "Apache-2.0",
     "MIT",

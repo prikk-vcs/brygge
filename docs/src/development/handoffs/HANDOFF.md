@@ -81,6 +81,8 @@ short form:
   `:pserver:` refused; source-declared paths are never write targets.)
 - **INV-4 — The dependency surface is isolated, minimized, pinned, audited;** brygge's own crates
   `forbid(unsafe_code)`; C is isolated to an FFI crate **or a subprocess** (RFC 009; brygge-03 C-4b).
+  **Licences:** brygge is Apache-2.0, and stays so. A dependency is permissively licensed, or MPL-2.0;
+  **GPL and LGPL, in any version, never** (the owner, 2026-12-02). `deny.toml`'s allow-list enforces it.
 - **INV-5 — brygge output never enlarges the target's audited surface** — the IR and `verify`'s
   artifact-only checks link **no** decoder; a target checks an import with only its own dependencies.
 - **INV-6 — Determinism + object-carried provenance are integrity controls.** Same input → byte-identical
