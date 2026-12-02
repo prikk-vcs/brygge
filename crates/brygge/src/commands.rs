@@ -2428,6 +2428,7 @@ pub(crate) fn verify_internal_report(artifact: &Path, format: Format) -> (String
         &against_target,
         &verdict,
         skipped,
+        None,
     );
     (rendered, verdict.exit_code())
 }
@@ -2520,6 +2521,10 @@ pub fn run_verify(
     let skipped = parsed
         .as_ref()
         .map_or(0, |decoded| decoded.skipped_non_critical_fields);
+    // RFC 023 D-5 (extended to `verify`, review 233): the same fidelity report `decode` and `inspect`
+    // already render from, so `verify`'s own submodule/Git LFS pointer sentences are never a second copy
+    // of this wording.
+    let fidelity = ir_opt.map(brygge_ir::honesty::summary);
     if let Some(code) = render_verify(
         format,
         &checks,
@@ -2528,6 +2533,7 @@ pub fn run_verify(
         &against_target,
         &verdict,
         skipped,
+        fidelity.as_ref(),
     ) {
         return code;
     }
@@ -2551,6 +2557,7 @@ fn verify_machine_lines(
     against_target: &AgainstTargetOutcome,
     verdict: &Verdict,
     skipped_non_critical_fields: u64,
+    fidelity: Option<&brygge_ir::honesty::FidelityReport>,
 ) -> Vec<String> {
     let mut out = vec![
         format!("verify_version={VERIFY_VERSION}"),
@@ -2567,6 +2574,39 @@ fn verify_machine_lines(
         }
     }
     out.push("verify.authorship=unverifiable".to_string());
+    // RFC 023 D-5 (extended to `verify`, review 233): the same two blocks `decode` and `inspect` already
+    // print, under the same keys — `verify` is one more place the fidelity report reaches a reader, not
+    // a second report.
+    if let Some(fidelity) = fidelity {
+        if fidelity.submodule_paths > 0 {
+            out.push(format!(
+                "decode_submodules_version={}",
+                brygge_ir::honesty::SUBMODULES_REPORT_VERSION
+            ));
+            out.push(format!(
+                "decode.submodules.paths={}",
+                fidelity.submodule_paths
+            ));
+            out.push(format!(
+                "decode.submodules.at_tips={}",
+                fidelity.submodule_at_tips
+            ));
+        }
+        if fidelity.lfs_pointer_paths > 0 {
+            out.push(format!(
+                "decode_lfs_pointers_version={}",
+                brygge_ir::honesty::LFS_POINTERS_REPORT_VERSION
+            ));
+            out.push(format!(
+                "decode.lfs_pointers.paths={}",
+                fidelity.lfs_pointer_paths
+            ));
+            out.push(format!(
+                "decode.lfs_pointers.at_tips={}",
+                fidelity.lfs_pointer_at_tips
+            ));
+        }
+    }
     out.push(format!(
         "verify.internal={}",
         if internal_pass { "pass" } else { "fail" }
@@ -2625,6 +2665,7 @@ fn render_verify(
     against_target: &AgainstTargetOutcome,
     verdict: &Verdict,
     skipped_non_critical_fields: u64,
+    fidelity: Option<&brygge_ir::honesty::FidelityReport>,
 ) -> Option<i32> {
     let rendered = format_verify_report(
         format,
@@ -2634,6 +2675,7 @@ fn render_verify(
         against_target,
         verdict,
         skipped_non_critical_fields,
+        fidelity,
     );
     output::stdout(&rendered)
 }
@@ -2648,6 +2690,7 @@ fn format_verify_report(
     against_target: &AgainstTargetOutcome,
     verdict: &Verdict,
     skipped_non_critical_fields: u64,
+    fidelity: Option<&brygge_ir::honesty::FidelityReport>,
 ) -> String {
     let mut s = String::new();
     match format {
@@ -2659,6 +2702,7 @@ fn format_verify_report(
                 against_target,
                 verdict,
                 skipped_non_critical_fields,
+                fidelity,
             ) {
                 let _ = writeln!(s, "{line}");
             }
@@ -2684,6 +2728,30 @@ fn format_verify_report(
                 "  authorship: Unverifiable by construction (no IR field can express target \
                  verification)"
             );
+            // RFC 023 D-5 (extended to `verify`, review 233): the same sentences `decode` and `inspect`
+            // already print, at the same indent, only when the history holds one.
+            if let Some(fidelity) = fidelity {
+                if fidelity.submodule_paths > 0 {
+                    let _ = writeln!(
+                        s,
+                        "  {}",
+                        brygge_ir::honesty::submodules_sentence(
+                            fidelity.submodule_paths,
+                            fidelity.submodule_at_tips
+                        )
+                    );
+                }
+                if fidelity.lfs_pointer_paths > 0 {
+                    let _ = writeln!(
+                        s,
+                        "  {}",
+                        brygge_ir::honesty::lfs_pointers_sentence(
+                            fidelity.lfs_pointer_paths,
+                            fidelity.lfs_pointer_at_tips
+                        )
+                    );
+                }
+            }
             let _ = writeln!(
                 s,
                 "  internal: {}",
@@ -2732,7 +2800,9 @@ fn format_verify_report(
 const ENCODE_LIST_VERSION: u32 = 2;
 const ENCODE_VERSION: u32 = 1;
 // RFC 019 D-6 (batch G2): `encode_git.check` is a new report key.
-const ENCODE_GIT_VERSION: u32 = 2;
+// RFC 023 (review 233 R-2): `encode_git.lfs_pointers.paths`/`.at_tips` are new report keys. 0.10.0 added
+// `encode_git.submodules.*` the same way without this bump; this one covers both (CHANGELOG `[Unreleased]`).
+const ENCODE_GIT_VERSION: u32 = 3;
 
 /// `encode --list [--format …]`: every `brygge-encode-*` plugin [`plugin::list`] finds on `PATH`.
 pub fn run_encode_list(format: Format) -> i32 {

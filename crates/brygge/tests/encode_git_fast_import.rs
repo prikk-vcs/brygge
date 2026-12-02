@@ -369,6 +369,16 @@ fn a_submodule_round_trips_through_decode_verify_and_encode_git() {
         .output()
         .expect("run brygge verify");
     assert!(verify.status.success(), "{:?}", verify);
+    // Review 233: `verify` now states the submodule sentence too, since 0.10.0 it did not — a reader of
+    // `corresponds` below could otherwise take it to cover the submodule's own repository.
+    let verify_stdout = String::from_utf8_lossy(&verify.stdout);
+    assert!(
+        verify_stdout.contains(
+            "submodules: 1 path(s) in the history, 1 at the branch and tag tips; their own \
+             repositories were not read, imported or verified"
+        ),
+        "{verify_stdout}"
+    );
 
     let verify_source = Command::new(bin())
         .arg("verify")
@@ -384,6 +394,9 @@ fn a_submodule_round_trips_through_decode_verify_and_encode_git() {
         stdout.contains("verify.against_source=corresponds"),
         "{stdout}"
     );
+    assert!(stdout.contains("decode_submodules_version=1"), "{stdout}");
+    assert!(stdout.contains("decode.submodules.paths=1"), "{stdout}");
+    assert!(stdout.contains("decode.submodules.at_tips=1"), "{stdout}");
 
     let out = scratch_dir("submodule-result").join("repo");
     let encoded = run_encode_git(&artifact, &out);
@@ -508,6 +521,48 @@ fn git_lfs_pointers_are_named_in_every_report_and_absent_without_one() {
     let inspect_out = String::from_utf8_lossy(&inspect.stdout);
     assert!(inspect_out.contains(expected_sentence), "{inspect_out}");
 
+    let verify = Command::new(bin())
+        .arg("verify")
+        .arg(&artifact)
+        .output()
+        .expect("run brygge verify");
+    assert!(verify.status.success(), "{:?}", verify);
+    let verify_out = String::from_utf8_lossy(&verify.stdout);
+    assert!(verify_out.contains(expected_sentence), "{verify_out}");
+
+    let verify_source = Command::new(bin())
+        .arg("verify")
+        .arg(&artifact)
+        .arg("--against-source")
+        .arg(source.path())
+        .args(["--format", "machine"])
+        .output()
+        .expect("run brygge verify --against-source");
+    assert!(verify_source.status.success(), "{:?}", verify_source);
+    let verify_source_out = String::from_utf8_lossy(&verify_source.stdout);
+    assert!(
+        verify_source_out.contains("verify.against_source=corresponds"),
+        "{verify_source_out}"
+    );
+    assert!(
+        verify_source_out
+            .lines()
+            .any(|l| l == "decode_lfs_pointers_version=1"),
+        "{verify_source_out}"
+    );
+    assert!(
+        verify_source_out
+            .lines()
+            .any(|l| l == "decode.lfs_pointers.paths=2"),
+        "{verify_source_out}"
+    );
+    assert!(
+        verify_source_out
+            .lines()
+            .any(|l| l == "decode.lfs_pointers.at_tips=1"),
+        "{verify_source_out}"
+    );
+
     let out = scratch_dir("lfs-result").join("repo");
     let encoded = run_encode_git(&artifact, &out);
     assert!(
@@ -600,6 +655,32 @@ fn git_lfs_pointers_are_named_in_every_report_and_absent_without_one() {
     assert!(
         !plain_inspect_out.contains("Git LFS"),
         "{plain_inspect_out}"
+    );
+
+    let plain_verify = Command::new(bin())
+        .arg("verify")
+        .arg(&plain_artifact)
+        .output()
+        .expect("run brygge verify");
+    assert!(plain_verify.status.success(), "{:?}", plain_verify);
+    let plain_verify_out = String::from_utf8_lossy(&plain_verify.stdout);
+    assert!(!plain_verify_out.contains("Git LFS"), "{plain_verify_out}");
+
+    let plain_verify_machine = Command::new(bin())
+        .arg("verify")
+        .arg(&plain_artifact)
+        .args(["--format", "machine"])
+        .output()
+        .expect("run brygge verify --format machine");
+    assert!(
+        plain_verify_machine.status.success(),
+        "{:?}",
+        plain_verify_machine
+    );
+    let plain_verify_machine_out = String::from_utf8_lossy(&plain_verify_machine.stdout);
+    assert!(
+        !plain_verify_machine_out.contains("lfs_pointers"),
+        "{plain_verify_machine_out}"
     );
 
     let plain_out = scratch_dir("plain-result").join("repo");

@@ -58,6 +58,12 @@ pub fn is_pointer(bytes: &[u8]) -> bool {
         if !is_valid_key(key) {
             return false;
         }
+        // The first line already is the pointer's one `version` key (RFC 023 D-2.3); a later line
+        // repeating it as an ordinary `<key> <value>` pair would duplicate a key already present,
+        // which D-2.5 refuses.
+        if key == "version" {
+            return false;
+        }
         if last_key.is_some_and(|last| key <= last) {
             return false;
         }

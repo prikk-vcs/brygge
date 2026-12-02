@@ -2432,6 +2432,7 @@ fn a_version_note_on_success_is_its_own_key_never_a_failure_detail() {
         &AgainstTargetOutcome::NotRun,
         &verdict,
         0,
+        None,
     );
     assert!(lines.contains(&"verify.against_source=corresponds".to_string()));
     assert!(lines.contains(&"verify.against_source.note=1.14.1%20vs%201.14.2".to_string()));
@@ -2451,6 +2452,7 @@ fn a_version_note_on_success_is_its_own_key_never_a_failure_detail() {
         &AgainstTargetOutcome::NotRun,
         &verdict,
         0,
+        None,
     );
     assert!(
         lines
@@ -3228,6 +3230,7 @@ fn every_verify_line_shape() -> Vec<String> {
         &AgainstTargetOutcome::NotRun,
         &verdict,
         2,
+        None,
     )
 }
 
@@ -3390,6 +3393,7 @@ fn part2_5_6_skipped_non_critical_fields_are_visible_to_machines() {
         &AgainstTargetOutcome::NotRun,
         &Verdict::Pass,
         0,
+        None,
     );
     assert!(none.contains(&"verify.skipped_non_critical_fields=0".to_string()));
 }

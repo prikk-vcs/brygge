@@ -169,3 +169,9 @@ fn refuses_any_other_version_line() {
     let pointer = b"version https://example.com/other/spec/v1\noid sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nsize 1\n";
     assert!(!is_pointer(pointer));
 }
+
+#[test]
+fn a_second_version_key_is_refused() {
+    let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nsize 1\nversion extra\n";
+    assert!(!is_pointer(pointer));
+}
