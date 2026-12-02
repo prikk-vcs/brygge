@@ -5,7 +5,8 @@ map: what brygge is, the state at handover, the invariants you must never regres
 lives, how to build and gate it, and the prioritized backlog. Everything it references is in this
 repository; nothing load-bearing lives only in someone's head.
 
-**Date of handover:** 2026-09-12. **Updated for the 0.11.0 release, 2026-12-01.** **State:** brygge
+**Date of handover:** 2026-09-12. **Updated for the 0.11.0 release, 2026-12-01, and for 0.12.0's plan,
+2026-12-02.** **State:** brygge
 **0.1.0 is released**: the decode → IR half for all four named sources, on IR contract **0.2.0**.
 **0.1.1** added Windows support and the release workflow (RFC 012), **0.2.0** bounds long Git and
 CVS histories (RFC 010), **0.3.0** reaches SVN delta dumps, Mercurial's hashed store paths and CVS branch
@@ -294,88 +295,33 @@ the owner's machine twice. These rules exist so that it cannot happen again.
 
 ## 8. The backlog — what's next, prioritized and honest
 
-Nothing here is required for 0.1.0 to be correct; all of it is planned scope or gated work, recorded so
-the team inherits the reasoning, not just the TODO. `ROADMAP.md` is authoritative for scheduling.
+`ROADMAP.md` is authoritative for scheduling, and `CHANGELOG.md` for what shipped. This section keeps only what is
+not built, and what would start it.
 
-**0.2.0 — Scale** (RFC 010, measurement-gated; the baseline and every A/B are in `tools/bench/README.md`):
-1. **Done:** increment 5, the Git snapshot retention bound (11.7× lower peak at 20,000 commits).
-2. **Done:** increment 3, CVS trunk reconstruction in one pass (197× faster at 5,000 revisions per file).
-3. **Done:** increment 3b, the CVS clustering overlap count in near-linear time (8× faster at 100,000
-   revisions). Increment 3 revealed it.
-4. **Deferred by measurement:** increment 2 (the SVN dumpstream iterator) and increment 4 (a streaming
-   writer). After 5 and 3, every peak tracks the IR itself: a constant multiple of content for
-   content-heavy repositories (Git ~2.8×, CVS ~4.2×, SVN ~4.6×), and about 5 KiB per atom for
-   history-heavy ones. Revisit when a real import is memory-bound.
+**Next: 0.12.0, "Nothing unsaid"** (owner-accepted 2026-12-02): every report names the Git LFS pointers it carries
+(RFC 023), and every published statement is true, with checks that keep each floor table equal to the code.
 
-**0.3.0 — Source reach** (RFC 013, done; handoffs in `rfcs/handoffs/013-source-reach/`):
-6. **Done:** **CVS branch-aware import** (with `--reconstruct-refs`), which lifts 0.1.0's main-line-only limit.
-7. **Done:** **SVN delta dumps** (svndiff0, `svnadmin --deltas` and `svnrdump`), which also closes
-   `RR-svn-special-toggle`.
-8. **Done:** **Mercurial's store path encoding, completed** (hashed `dh/` long paths, reserved names, `.i`/`.d`
-   directories).
-9. **CVS adaptive clustering windows:** deferred (RFC 013 OQ-3); no measured need yet. **CVS vendor branches
-   after clearing:** deferred (OQ-6); counted with an exact record until a real repository needs them.
+**Waiting on prikk:**
+1. **RFC 008, the prikk encoder** (Track B1). It starts when prikk's architect accepts prikk's import foundations
+   (prikk ROADMAP theme 17, unscheduled), and then comes before everything below.
 
-**0.4.0 — Hardening** (RFC 014, done; handoffs in `rfcs/handoffs/014-hardening/`):
-10. **Done:** mutation tests for every parser of untrusted bytes, the IR artifact reader, and `verify`'s
-    checks — a quick depth in every test run, a deep depth under a memory cap whenever parser code or a
-    dependency changes, and at each release cut. Found and fixed five pre-existing CVS defects, present
-    since 0.1.0 (RFC 014 D-1).
-11. **Done:** real-world validation — brygge decodes and verifies pinned public repositories of every
-    source kind; results and import shapes in `tools/bench/README.md` (RFC 014 D-4). Findings: Git
-    submodules are refused by name (a floor change, candidate for a later RFC, not part of 0.4.0); memory
-    at real scale (a project needing ~10 GiB is memory-bound on an ordinary machine) fires RFC 010's
-    revisit trigger for its next cycle.
-12. **Done:** RCS edit-script strictness — an edit script whose commands are out of order, overlap, reach
-    past the end, or add zero lines is refused, since no tool writes one and no CVS version defines one
-    (reviews 063/064).
-13. **Done:** `brygge … | head` (or any reader that stops early) no longer panics with "Broken pipe".
-14. **Done:** the scheduled advisory check renamed **Advisory watch**, documented as brygge's only
-    scheduled job — every other job is triggered (RFC 014 D-7).
+**Deferred, each with what would start it:**
+2. **Git SHA-256 repositories** (refused as `sha256-object-format`): Git 3.0 making SHA-256 the default for new
+   repositories, or a user asking.
+3. **The `gix` upgrade:** `gix` 0.91 needs Rust 1.95, and brygge's MSRV is 1.87. An advisory reaching code brygge
+   uses, or item 2.
+4. **Merges from `svn:mergeinfo`:** deferred by the owner until a user asks (review 182).
+5. **CVS adaptive clustering windows (RFC 013 OQ-3) and vendor branches after clearing (OQ-6):** a real repository
+   needing them. Until then, each is counted with an exact record.
+6. **Several Subversion branch or tag containers (RFC 020 OQ-2):** a real repository needing them.
+7. **A snapshot target** (ROADMAP B2's "optionally later", proving IX-05): a user needing one.
+8. **A TUI:** deferred, not rejected, by the owner (2026-09-12). If pursued: a separate `brygge-tui` crate over
+   `brygge-ir`, never in the decode binary, making derived, dropped and refused more visible, not less. An RFC
+   first.
 
-**0.5.0 — Scale at real size, and the AUR** (RFC 015 and RFC 016, done; handoffs in
-`rfcs/handoffs/015-scale-at-real-size/` and `rfcs/handoffs/016-arch-linux-packaging/`):
-15. **Done:** measured where a real decode's peak actually goes, phase by phase, on the real corpus (RFC
-    015 D-1).
-16. **Done:** a streaming artifact writer (`artifact::write_to`) — `brygge decode` no longer holds the
-    whole encoded artifact beside the decoded `Ir` (RFC 015 D-2).
-17. **Done:** a disk-backed content store (`ContentStore::spilling`, a `Storage` choice threaded through
-    every decoder's `decode_with_storage`) and `--spill-dir`; decoding keeps file content on disk, not in
-    memory. The CVS decoder's own extra content copy (review 074) was fixed alongside it (RFC 015 D-3).
-18. **Done:** a streaming artifact reader (`artifact::read_from`/`from_file`) — `verify` and `inspect`
-    read in one hashed pass, re-checking every blob read later against its content address, and
-    `verify --spill-dir` for `--against-source`'s re-decode (RFC 015 D-4).
-19. **Done:** Arch Linux packages, `brygge` (built from source) and `brygge-bin` (the release's attested
-    binary), rendered, built and checked in a pinned Arch container, and pushed to the AUR by
-    `release.yml` after each release (RFC 016).
-20. **Result:** fish-shell's (23,496 commits) `brygge decode` peak fell from about 18.7 GiB to about 410
-    MiB, and `brygge verify` from about 9.1 GiB to about 64 MiB; artifacts stayed byte-identical
-    throughout. Full measurements in `tools/bench/README.md`.
-
-**0.6.0 — Extensibility** (RFC 017 Parts A and B, done; handoffs in `rfcs/handoffs/017-extensibility/`):
-21. **Done (batch G):** an encoder author's guide (`docs/src/reference/writing-an-encoder.md`) and an
-    **unsupported**, labelled reference encoder from IR to Git (`examples/encode-git`, `git fast-import`),
-    the isolation proof for PU-3; `artifact::Decoded` gains `digest`, the artifact digest the reader
-    already verified (RFC 017 D-1, D-2).
-22. **Done (batch E):** `brygge encode <target> <artifact>`, running an external plugin
-    (`brygge-encode-<target>`) found on `PATH` only, never the bare name; the artifact is verified first
-    and the plugin never runs on a failed verdict; `brygge encode --list` (RFC 017 D-3).
-23. **Done:** `brygge-ir`'s own isolation check now covers every target (`cargo tree --target all`),
-    closing a gap where `libc` (through `cpufeatures`, from `sha2`, on non-x86 targets) was absent from
-    `allowed-dependencies.txt` and unchecked by a single-runner check (found during the 0.6.0 cut).
-
-**Deferred by explicit owner decision:**
-24. **A TUI:** deferred, *not* rejected (2026-09-12). If pursued, the standing architect recommendation is a
-    **separate `brygge-tui` crate over `brygge-ir`** (never in the decode binary), designed to make
-    derived/dropped/refused *more* visible, not less. Draft an RFC first.
-
-**Track B — encode → prikk:**
-25. **RFC 008 (prikk encoder).** prikk decides its import design, and brygge informs it proactively
-    (ROADMAP Track B).
-    - prikk ruled OQ-1…OQ-3 on 2026-09-13: the importer signs, and an adopted maintainer seals.
-    - prikk ruled UD-4 on 2026-09-23. The importer is prikk's own import command.
-    - The encoder waits on prikk building UD-1 (an import-shaped attestation) and UD-2 (an authorized
-      import block kind). `brygge-01` §11 records the state as of prikk 0.46.0.
+**Not planned, and why:**
+- **Mercurial `lfs` and `largefiles`, carried:** Mercurial's node hashes the real file, which the repository does
+  not hold, so carrying the stored text would carry text the node does not hash. They stay refused.
 
 ## 9. Known limits (set expectations honestly)
 
