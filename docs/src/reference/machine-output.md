@@ -48,13 +48,16 @@ brygge release and of the IR contract**.
 | Version key | Governs | Current value |
 |---|---|---|
 | `report_version` | the fidelity report: the lines `decode` and `inspect` print (§3.1) | `3` |
+| `decode_svn_layout_version` | the Subversion layout block of the fidelity report (§3.1) | `1` |
+| `decode_submodules_version` | the submodule block of the fidelity report, in `decode`, `inspect` and `verify` (§3.1) | `1` |
+| `decode_lfs_pointers_version` | the Git LFS pointer block of the fidelity report, in `decode`, `inspect` and `verify` (§3.1) | `1` |
 | `inspect_version` | the transform-chain section (§3.2) and the per-atom listing `inspect --atoms` appends (§3.3) | `4` |
 | `verify_version` | `verify`'s lines (§3.4) | `5` |
 | `encode_list_version` | `encode --list`'s lines (§3.5) | `2` |
 | `encode_version` | `encode`'s own banner and exit lines (§3.6) | `1` |
 | `transform_list_version` | `transform --list`'s lines (§3.7) | `2` |
 | `transform_version` | `transform`'s own banner, exit, and result lines (§3.8) | `1` |
-| `encode_git_version` | `encode git`'s pre-flight refusal lines and its `<dir>.brygge-report` sidecar (§3.9) | `2` |
+| `encode_git_version` | `encode git`'s pre-flight refusal lines and its `<dir>.brygge-report` sidecar (§3.9) | `3` |
 | `inspect_authors_version` | `inspect --authors`'s lines (§3.10) | `1` |
 | `transform_authors_version` | the built-in `transform authors`'s own result lines (§3.11) | `1` |
 
@@ -68,9 +71,9 @@ brygge release and of the IR contract**.
 - **A consumer checks the version key first,** and treats an unknown version as unknown output rather than
   guessing.
 
-`contract_version` (in the atom listing) is the artifact's **own** IR contract version (RFC 018: this
-build writes `0.3.0` but still reads `0.2.0`, so an older artifact's `inspect` reports `0.2.0`, not this
-build's own `0.3.0`). It is not an output version.
+`contract_version` (in the atom listing) is the artifact's **own** IR contract version: this build writes
+`0.4.0` and still reads `0.2.0` and `0.3.0`, so an older artifact's `inspect` reports its own version, not
+this build's. It is not an output version.
 
 ## 3. Keys
 
@@ -218,6 +221,10 @@ requested"; `not-checked` means "requested or due, but could not run". `--agains
 `--against-target` are never both given in one run (a usage error), so at most one of the two is ever
 not `not-run`. `verify.result` is always last.
 
+**The submodule and Git LFS pointer blocks (RFC 021 D-4, RFC 023 D-5)** appear directly after
+`verify.authorship`, exactly as §3.1 prints them for `decode` and `inspect` (the same keys, the same
+version constants), and only when that block's count of paths is greater than `0`.
+
 ### 3.5 `encode --list` (governed by `encode_list_version`)
 
 | Key | Value | Enc. |
@@ -335,7 +342,7 @@ nothing at `<dir>`, prints this to stderr, and exits `2`:
 
 | Key | Value | Enc. |
 |---|---|---|
-| `encode_git_version` | `2` | |
+| `encode_git_version` | `3` | |
 | `encode_git.refusal.N` | one refusal's own text, naming the atom (by source id) or the ref | ● |
 
 **If the in-process check (RFC 019 D-6, batch G2) finds any difference** between the result and the
@@ -349,7 +356,7 @@ can run the same check again afterward over a repository brygge did write.
 
 | Key | Value | Enc. |
 |---|---|---|
-| `encode_git_version` | `2` | |
+| `encode_git_version` | `3` | |
 | `encode_git.artifact_digest` | `sha256:<hex>` | |
 | `encode_git.brygge_version` | the `brygge` version that wrote it | |
 | `encode_git.default_branch` | the branch `--initial-branch` named (D-3) | ● |

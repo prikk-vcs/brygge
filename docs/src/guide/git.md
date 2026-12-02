@@ -47,7 +47,7 @@ itself, and the commit id it pins in another repository. brygge never reads, fet
 verifies that other repository — it is never opened, and a commit id no object in this repository has
 is normal for a submodule, not an error.
 
-Wherever one appears — `decode`, `inspect`, `encode git` — the report states:
+Wherever one appears — `decode`, `inspect`, `verify`, `encode git` — the report states:
 
 > `submodules: P path(s) in the history, T at the branch and tag tips; their own repositories were not
 > read, imported or verified`

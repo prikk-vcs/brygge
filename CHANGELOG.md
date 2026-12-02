@@ -15,10 +15,19 @@ Every handoff adds its own entry in its own commit.
   023). The artifact is unchanged.
 - `brygge_ir::lfs::is_pointer`, `ContentStore::is_lfs_pointer`, and `honesty`'s two sentence functions.
 
+### Changed
+
+- `verify` now states, when the history holds them, the submodule and Git LFS pointer sentences that `decode` and
+  `inspect` state, and in machine output the same versioned blocks. Since 0.10.0 it did not state the submodule
+  sentence, so a reader of `corresponds` could take it to cover the submodules' own repositories.
+
 ### Breaking
 
 - Library only: `brygge_ir::honesty::FidelityReport` gains `lfs_pointer_paths` and `lfs_pointer_at_tips`,
   and is now `#[non_exhaustive]`, so later fields are not breaking.
+- Machine output: `encode_git_version` is 3. `encode git`'s sidecar report gains `encode_git.lfs_pointers.paths`
+  and `encode_git.lfs_pointers.at_tips`. 0.10.0 added `encode_git.submodules.*` without bumping it; this bump
+  covers both.
 
 ## [0.11.0] — 2026-12-01
 
