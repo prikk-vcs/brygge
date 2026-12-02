@@ -601,7 +601,12 @@ struct BlobBoundaryWalker<'a> {
     current: usize,
     remaining: u64,
     hasher: Sha256,
+    /// The current blob's own bytes, kept only while its declared length is under 1,024 (RFC 023 D-3) —
+    /// enough to decide [`crate::lfs::is_pointer`] at its end, never enough to defeat the frame-by-frame
+    /// bound this walker otherwise keeps.
+    small: Option<Vec<u8>>,
     mismatches: Vec<usize>,
+    pointers: Vec<BlobId>,
 }
 
 impl<'a> BlobBoundaryWalker<'a> {
@@ -613,7 +618,9 @@ impl<'a> BlobBoundaryWalker<'a> {
             current: range.start,
             remaining: 0,
             hasher: Sha256::new(),
+            small: None,
             mismatches: Vec::new(),
+            pointers: Vec::new(),
         };
         w.start_current();
         w
@@ -622,18 +629,26 @@ impl<'a> BlobBoundaryWalker<'a> {
     fn start_current(&mut self) {
         self.remaining = self.table_lens.get(self.current).copied().unwrap_or(0);
         self.hasher = Sha256::new();
+        self.small = if self.remaining < 1024 {
+            Some(Vec::with_capacity(
+                usize::try_from(self.remaining).unwrap_or(0),
+            ))
+        } else {
+            None
+        };
     }
 
     fn finish_current(&mut self) {
         let digest: [u8; 32] = std::mem::replace(&mut self.hasher, Sha256::new())
             .finalize()
             .into();
-        if self
-            .table_ids
-            .get(self.current)
-            .is_some_and(|id| id.0 != digest)
-        {
+        let id = self.table_ids.get(self.current).copied();
+        if id.is_some_and(|id| id.0 != digest) {
             self.mismatches.push(self.current);
+        } else if let (Some(bytes), Some(id)) = (self.small.take(), id) {
+            if crate::lfs::is_pointer(&bytes) {
+                self.pointers.push(id);
+            }
         }
         self.current += 1;
         if self.current < self.end {
@@ -654,18 +669,22 @@ impl<'a> BlobBoundaryWalker<'a> {
                 return;
             };
             self.hasher.update(head);
+            if let Some(buf) = &mut self.small {
+                buf.extend_from_slice(head);
+            }
             self.remaining = self.remaining.saturating_sub(take as u64);
             chunk = tail;
         }
     }
 
     /// Called once this frame's own bytes are exhausted: finish any blob(s) that end exactly at the
-    /// frame's own end (including a trailing empty blob), and return the mismatches found.
-    fn finish(mut self) -> Vec<usize> {
+    /// frame's own end (including a trailing empty blob), and return the mismatches found beside the
+    /// ids of the pointers found (RFC 023 D-3).
+    fn finish(mut self) -> (Vec<usize>, Vec<BlobId>) {
         while self.current < self.end && self.remaining == 0 {
             self.finish_current();
         }
-        self.mismatches
+        (self.mismatches, self.pointers)
     }
 }
 
@@ -759,7 +778,10 @@ fn from_bytes_v3(
             buf.extend_from_slice(chunk);
             Ok(())
         })?;
-        mismatches.extend(walker.finish());
+        // `from_bytes` inserts each blob's own bytes through `ContentStore::insert` below, which already
+        // decides `is_lfs_pointer` for itself — the walker's own pointer list is unneeded here.
+        let (frame_mismatches, _pointers) = walker.finish();
+        mismatches.extend(frame_mismatches);
         frame_buffers.push((range, buf));
     }
     let trailing = !r.is_empty();
@@ -901,7 +923,8 @@ fn read_from_v2<R: Read + Seek + std::fmt::Debug + 'static>(
             if sr.digest() != stored_digest {
                 return Err(Error::DigestMismatch);
             }
-            body.ir.content = ContentStore::from_artifact_source(sr.into_reader(), body.index);
+            body.ir.content =
+                ContentStore::from_artifact_source(sr.into_reader(), body.index, body.lfs_pointers);
             check_structure(&body.ir, found)?;
             Ok(Decoded {
                 ir: body.ir,
@@ -944,6 +967,7 @@ fn tiebreak<R: Read>(
 struct BodyV2 {
     ir: Ir,
     index: BTreeMap<BlobId, (u64, u64)>,
+    lfs_pointers: BTreeSet<BlobId>,
     skipped: u64,
 }
 
@@ -966,6 +990,7 @@ fn read_body_v2<R: Read>(sr: &mut sequential::SeqReader<R>) -> Result<BodyV2> {
     let nblobs = sr.uvarint_hashed()?;
     let mut last_blob_id: Option<BlobId> = None;
     let mut index = BTreeMap::new();
+    let mut lfs_pointers = BTreeSet::new();
     for _ in 0..nblobs {
         let raw_id: [u8; 32] = sr
             .hashed(32, "blob id")?
@@ -980,15 +1005,23 @@ fn read_body_v2<R: Read>(sr: &mut sequential::SeqReader<R>) -> Result<BodyV2> {
         last_blob_id = Some(id);
         let len = sr.uvarint_len_hashed()?;
         let offset = sr.position();
-        let actual = sr.blob_body_hash(len)?;
+        let (actual, small) = sr.blob_body_hash(len)?;
         if actual != id.0 {
             return Err(Error::Decode(
                 "blob content does not match its id".to_string(),
             ));
         }
+        if small.is_some_and(|bytes| crate::lfs::is_pointer(&bytes)) {
+            lfs_pointers.insert(id);
+        }
         index.insert(id, (offset, len));
     }
-    Ok(BodyV2 { ir, index, skipped })
+    Ok(BodyV2 {
+        ir,
+        index,
+        lfs_pointers,
+        skipped,
+    })
 }
 
 /// [`read_from`] over a **contract 0.3.0 or 0.4.0** artifact (RFC 018 D-1, RFC 021 D-2): streams
@@ -1061,6 +1094,7 @@ fn read_from_v3<R: Read + Seek + std::fmt::Debug + 'static>(
     let mut frames: Vec<FrameLoc> = Vec::with_capacity(plan.len());
     let mut index: BTreeMap<BlobId, (usize, u64, u64)> = BTreeMap::new();
     let mut mismatches = Vec::new();
+    let mut lfs_pointers: BTreeSet<BlobId> = BTreeSet::new();
     for (frame_index, (expected_raw_len, range)) in plan.into_iter().enumerate() {
         let codec = frame::Codec::from_u64(sr.uvarint_raw()?)?;
         let raw_len = sr.uvarint_raw()?;
@@ -1084,7 +1118,9 @@ fn read_from_v3<R: Read + Seek + std::fmt::Debug + 'static>(
             walker.feed(chunk);
             Ok(())
         })?;
-        mismatches.extend(walker.finish());
+        let (frame_mismatches, frame_pointers) = walker.finish();
+        mismatches.extend(frame_mismatches);
+        lfs_pointers.extend(frame_pointers);
         frames.push(FrameLoc {
             stored_offset,
             codec,
@@ -1132,7 +1168,8 @@ fn read_from_v3<R: Read + Seek + std::fmt::Debug + 'static>(
     }
 
     let skipped = mr.skipped_non_critical_fields();
-    ir.content = ContentStore::from_artifact_source_compact(sr.into_reader(), frames, index);
+    ir.content =
+        ContentStore::from_artifact_source_compact(sr.into_reader(), frames, index, lfs_pointers);
     check_structure(&ir, found)?;
 
     Ok(Decoded {

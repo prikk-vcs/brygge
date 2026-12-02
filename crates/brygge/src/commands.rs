@@ -3104,6 +3104,20 @@ fn render_encode_git_report(
             fidelity.submodule_at_tips
         );
     }
+    // RFC 023 D-5: as the submodule keys above, absent entirely when the artifact holds no Git LFS
+    // pointer.
+    if fidelity.lfs_pointer_paths > 0 {
+        let _ = writeln!(
+            s,
+            "encode_git.lfs_pointers.paths={}",
+            fidelity.lfs_pointer_paths
+        );
+        let _ = writeln!(
+            s,
+            "encode_git.lfs_pointers.at_tips={}",
+            fidelity.lfs_pointer_at_tips
+        );
+    }
     for (field, count) in &summary.supplied {
         let _ = writeln!(s, "encode_git.supplied.{}={count}", key_segment(field));
     }
@@ -3596,20 +3610,33 @@ fn run_encode_git_with_check(
     }
     guard.release(&report_tmp);
 
-    // RFC 021 D-4 (batch G): the same sentence `honesty.rs`'s `render_human` would print, since this
-    // line is a single stderr message rather than the rendered report blob — kept byte-identical to it
-    // by hand, so a reader sees the same words whichever of the two this build showed them.
+    // RFC 021 D-4 (batch G), RFC 023 D-5: the same sentences `honesty.rs`'s `render_human` would print,
+    // built from its own constants — not kept equal by hand — since this line is a single stderr
+    // message rather than the rendered report blob.
     let submodules_suffix = if fidelity.submodule_paths > 0 {
         format!(
-            "; submodules: {} path(s) in the history, {} at the branch and tag tips; their own \
-             repositories were not read, imported or verified",
-            fidelity.submodule_paths, fidelity.submodule_at_tips
+            "; {}",
+            brygge_ir::honesty::submodules_sentence(
+                fidelity.submodule_paths,
+                fidelity.submodule_at_tips
+            )
+        )
+    } else {
+        String::new()
+    };
+    let lfs_pointers_suffix = if fidelity.lfs_pointer_paths > 0 {
+        format!(
+            "; {}",
+            brygge_ir::honesty::lfs_pointers_sentence(
+                fidelity.lfs_pointer_paths,
+                fidelity.lfs_pointer_at_tips
+            )
         )
     } else {
         String::new()
     };
     output::stderr(&format!(
-        "wrote {} ({} commit(s), {} tag(s), {} ref(s) total; default branch {}{}){submodules_suffix}",
+        "wrote {} ({} commit(s), {} tag(s), {} ref(s) total; default branch {}{}){submodules_suffix}{lfs_pointers_suffix}",
         out.display(),
         summary.commits,
         summary.tags,

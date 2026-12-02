@@ -16,7 +16,8 @@
 //! [`content`] the content-addressed blob store · [`status`] the epistemic-status type + taxonomy ·
 //! [`model`] the IR types · [`builder`] deterministic construction · [`artifact`] the single-file,
 //! digested, versioned container · [`honesty`] the loss boundary + the recoverable fidelity report ·
-//! [`progress`] the opt-in, additive progress-reporting types (RFC 022 D-5a).
+//! [`progress`] the opt-in, additive progress-reporting types (RFC 022 D-5a) · [`lfs`] the Git LFS
+//! pointer grammar (RFC 023 D-2).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -26,6 +27,7 @@ pub mod builder;
 pub(crate) mod canon;
 pub mod content;
 pub mod honesty;
+pub mod lfs;
 pub mod model;
 pub mod progress;
 pub mod restamp;

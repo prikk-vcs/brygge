@@ -414,6 +414,218 @@ fn a_submodule_round_trips_through_decode_verify_and_encode_git() {
     cleanup_scratch(&out);
 }
 
+/// The spec example's own pointer, byte for byte (RFC 023 D-7's level-1 table, the same text the
+/// handoff gives).
+fn lfs_pointer(oid_hex: &str, size: u64) -> String {
+    format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid_hex}\nsize {size}\n")
+}
+
+/// RFC 023, batch L: the full pipeline for a Git LFS pointer — `decode` (human and machine), `inspect`,
+/// `encode git`'s `wrote …` line, all naming the same `P`/`T`, and a history with no pointer printing
+/// none of it. `git-lfs` itself is never needed: a pointer is recognized by its bytes alone (D-2), so an
+/// ordinary blob in that shape is enough, exactly as 227 measured.
+#[test]
+fn git_lfs_pointers_are_named_in_every_report_and_absent_without_one() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let source = TempRepo::new();
+    source.write(
+        ".gitattributes",
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    let model_pointer = lfs_pointer(
+        "4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393",
+        12345,
+    );
+    source.write("model.bin", &model_pointer);
+    source.write("README", "hello\n");
+    source.git(&["add", "-A"]);
+    source.commit_only("add model.bin, tracked by Git LFS");
+
+    let old_pointer = lfs_pointer(&"b".repeat(64), 1);
+    source.write("old.bin", &old_pointer);
+    source.git(&["add", "old.bin"]);
+    source.commit_only("add old.bin, a second pointer");
+
+    source.git(&["rm", "-q", "old.bin"]);
+    source.commit_only("remove old.bin");
+
+    let expected_sentence = "Git LFS pointers: 2 path(s) in the history, 1 at the branch and tag \
+         tips; the files they name were not read, imported or verified";
+
+    let artifact = source.dir.join("artifact.ir");
+    let decode_human = Command::new(bin())
+        .args(["decode", "git"])
+        .arg(source.path())
+        .arg("--out")
+        .arg(&artifact)
+        .output()
+        .expect("run brygge decode");
+    assert!(decode_human.status.success(), "{:?}", decode_human);
+    let decode_human_out = String::from_utf8_lossy(&decode_human.stdout);
+    assert!(
+        decode_human_out.contains(expected_sentence),
+        "{decode_human_out}"
+    );
+
+    let decode_machine = Command::new(bin())
+        .args(["decode", "git"])
+        .arg(source.path())
+        .arg("--out")
+        .arg(&artifact)
+        .args(["--format", "machine"])
+        .output()
+        .expect("run brygge decode --format machine");
+    assert!(decode_machine.status.success(), "{:?}", decode_machine);
+    let decode_machine_out = String::from_utf8_lossy(&decode_machine.stdout);
+    assert!(
+        decode_machine_out
+            .lines()
+            .any(|l| l == "decode_lfs_pointers_version=1"),
+        "{decode_machine_out}"
+    );
+    assert!(
+        decode_machine_out
+            .lines()
+            .any(|l| l == "decode.lfs_pointers.paths=2"),
+        "{decode_machine_out}"
+    );
+    assert!(
+        decode_machine_out
+            .lines()
+            .any(|l| l == "decode.lfs_pointers.at_tips=1"),
+        "{decode_machine_out}"
+    );
+
+    let inspect = Command::new(bin())
+        .arg("inspect")
+        .arg(&artifact)
+        .output()
+        .expect("run brygge inspect");
+    assert!(inspect.status.success(), "{:?}", inspect);
+    let inspect_out = String::from_utf8_lossy(&inspect.stdout);
+    assert!(inspect_out.contains(expected_sentence), "{inspect_out}");
+
+    let out = scratch_dir("lfs-result").join("repo");
+    let encoded = run_encode_git(&artifact, &out);
+    assert!(
+        encoded.status.success(),
+        "encode git failed: {}",
+        String::from_utf8_lossy(&encoded.stderr)
+    );
+    let encoded_stderr = String::from_utf8_lossy(&encoded.stderr);
+    assert!(
+        encoded_stderr.contains(expected_sentence),
+        "{encoded_stderr}"
+    );
+
+    let report_path = {
+        let mut p = out.as_os_str().to_os_string();
+        p.push(".brygge-report");
+        PathBuf::from(p)
+    };
+    let report = std::fs::read_to_string(&report_path).unwrap();
+    assert!(
+        report.contains("encode_git.lfs_pointers.paths=2"),
+        "{report}"
+    );
+    assert!(
+        report.contains("encode_git.lfs_pointers.at_tips=1"),
+        "{report}"
+    );
+
+    // model.bin's blob, byte for byte, in both the source and the written repository — the general
+    // round-trip check already proves this for every file; asserted once explicitly here, since this is
+    // exactly the one byte a wrong pointer-vs-content substitution would get wrong.
+    let source_blob = source.git(&["rev-parse", "HEAD:model.bin"]);
+    let result_blob = git_out(&out, &["rev-parse", "main:model.bin"]);
+    assert_eq!(source_blob, result_blob);
+
+    cleanup_scratch(&artifact);
+    cleanup_scratch(&out);
+
+    // The same history, with each pointer replaced by 12 bytes of ordinary content: no "Git LFS" or
+    // "lfs_pointers" anywhere, in either format.
+    let plain = TempRepo::new();
+    plain.write(
+        ".gitattributes",
+        "*.bin filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    plain.write("model.bin", "123456789012");
+    plain.write("README", "hello\n");
+    plain.git(&["add", "-A"]);
+    plain.commit_only("add model.bin, ordinary content");
+    plain.write("old.bin", "abcdefghijkl");
+    plain.git(&["add", "old.bin"]);
+    plain.commit_only("add old.bin, ordinary content");
+    plain.git(&["rm", "-q", "old.bin"]);
+    plain.commit_only("remove old.bin");
+
+    let plain_artifact = plain.dir.join("artifact.ir");
+    let plain_human = Command::new(bin())
+        .args(["decode", "git"])
+        .arg(plain.path())
+        .arg("--out")
+        .arg(&plain_artifact)
+        .output()
+        .expect("run brygge decode");
+    assert!(plain_human.status.success(), "{:?}", plain_human);
+    let plain_human_out = String::from_utf8_lossy(&plain_human.stdout);
+    assert!(!plain_human_out.contains("Git LFS"), "{plain_human_out}");
+
+    let plain_machine = Command::new(bin())
+        .args(["decode", "git"])
+        .arg(plain.path())
+        .arg("--out")
+        .arg(&plain_artifact)
+        .args(["--format", "machine"])
+        .output()
+        .expect("run brygge decode --format machine");
+    assert!(plain_machine.status.success(), "{:?}", plain_machine);
+    let plain_machine_out = String::from_utf8_lossy(&plain_machine.stdout);
+    assert!(
+        !plain_machine_out.contains("lfs_pointers"),
+        "{plain_machine_out}"
+    );
+
+    let plain_inspect = Command::new(bin())
+        .arg("inspect")
+        .arg(&plain_artifact)
+        .output()
+        .expect("run brygge inspect");
+    assert!(plain_inspect.status.success(), "{:?}", plain_inspect);
+    let plain_inspect_out = String::from_utf8_lossy(&plain_inspect.stdout);
+    assert!(
+        !plain_inspect_out.contains("Git LFS"),
+        "{plain_inspect_out}"
+    );
+
+    let plain_out = scratch_dir("plain-result").join("repo");
+    let plain_encoded = run_encode_git(&plain_artifact, &plain_out);
+    assert!(
+        plain_encoded.status.success(),
+        "encode git failed: {}",
+        String::from_utf8_lossy(&plain_encoded.stderr)
+    );
+    let plain_encoded_stderr = String::from_utf8_lossy(&plain_encoded.stderr);
+    assert!(
+        !plain_encoded_stderr.contains("Git LFS"),
+        "{plain_encoded_stderr}"
+    );
+    let plain_report_path = {
+        let mut p = plain_out.as_os_str().to_os_string();
+        p.push(".brygge-report");
+        PathBuf::from(p)
+    };
+    let plain_report = std::fs::read_to_string(&plain_report_path).unwrap();
+    assert!(!plain_report.contains("lfs_pointers"), "{plain_report}");
+
+    cleanup_scratch(&plain_artifact);
+    cleanup_scratch(&plain_out);
+}
+
 #[test]
 fn git_interpret_trailers_reads_back_the_block_brygge_wrote() {
     if !git_available() {

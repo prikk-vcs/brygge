@@ -56,6 +56,22 @@ Wherever one appears — `decode`, `inspect`, `encode git` — the report states
 any other file, change for change. A submodule pointing at a commit its own repository no longer has is
 carried as the source holds it — Git, not brygge, decides later whether that commit is still fetchable.
 
+## Git LFS pointers
+
+A repository using Git LFS keeps each large file outside the repository, and commits a short pointer in
+its place: a text file naming the large file by its SHA-256 and size. Git records and hashes the
+pointer, so brygge carries exactly that, and `verify --against-source` checks it. brygge never fetches
+or reads the large files.
+
+Wherever a pointer appears, every report says so:
+
+> `Git LFS pointers: P path(s) in the history, T at the branch and tag tips; the files they name were not
+> read, imported or verified`
+
+A file counts as a pointer only if its bytes are a pointer in the Git LFS specification's format; brygge
+does not read `.gitattributes` for this. `brygge encode git` writes each pointer back unchanged, so a
+repository it writes needs the large files from their original LFS store.
+
 ## What it does not carry
 
 Each of these is recorded in the artifact with its count, never dropped silently.

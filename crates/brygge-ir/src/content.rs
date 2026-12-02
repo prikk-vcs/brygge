@@ -11,7 +11,7 @@
 //! twice, in either backing.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -125,6 +125,10 @@ enum Backing {
 #[derive(Debug)]
 pub struct ContentStore {
     backing: Backing,
+    /// Ids of every blob this store holds that is, byte for byte, a Git LFS pointer (RFC 023 D-2/D-3).
+    /// Decided once per distinct id, when its bytes are already in hand — never by reading a blob back
+    /// just for this.
+    lfs_pointers: BTreeSet<BlobId>,
 }
 
 impl Default for ContentStore {
@@ -146,6 +150,7 @@ impl ContentStore {
     pub fn new() -> Self {
         Self {
             backing: Backing::Memory(BTreeMap::new()),
+            lfs_pointers: BTreeSet::new(),
         }
     }
 
@@ -164,6 +169,7 @@ impl ContentStore {
                 index: BTreeMap::new(),
                 dir: dir.to_path_buf(),
             },
+            lfs_pointers: BTreeSet::new(),
         })
     }
 
@@ -186,12 +192,14 @@ impl ContentStore {
     pub(crate) fn from_artifact_source(
         source: impl ArtifactSource + 'static,
         index: BTreeMap<BlobId, (u64, u64)>,
+        lfs_pointers: BTreeSet<BlobId>,
     ) -> Self {
         Self {
             backing: Backing::Artifact {
                 source: RefCell::new(Box::new(source)),
                 index,
             },
+            lfs_pointers,
         }
     }
 
@@ -203,6 +211,7 @@ impl ContentStore {
         source: impl ArtifactSource + 'static,
         frames: Vec<crate::artifact::frame::FrameLoc>,
         index: BTreeMap<BlobId, (usize, u64, u64)>,
+        lfs_pointers: BTreeSet<BlobId>,
     ) -> Self {
         Self {
             backing: Backing::ArtifactCompact {
@@ -211,6 +220,7 @@ impl ContentStore {
                 index,
                 cache: RefCell::new(std::collections::VecDeque::new()),
             },
+            lfs_pointers,
         }
     }
 
@@ -223,10 +233,18 @@ impl ContentStore {
         let id = BlobId::of(&bytes);
         match &mut self.backing {
             Backing::Memory(blobs) => {
-                blobs.entry(id).or_insert(bytes);
+                if let std::collections::btree_map::Entry::Vacant(e) = blobs.entry(id) {
+                    if crate::lfs::is_pointer(&bytes) {
+                        self.lfs_pointers.insert(id);
+                    }
+                    e.insert(bytes);
+                }
             }
             Backing::File { file, index, dir } => {
                 if let std::collections::btree_map::Entry::Vacant(e) = index.entry(id) {
+                    if crate::lfs::is_pointer(&bytes) {
+                        self.lfs_pointers.insert(id);
+                    }
                     let mut f = file.borrow_mut();
                     let name = |e: std::io::Error| {
                         Error::io_msg(format!(
@@ -359,6 +377,14 @@ impl ContentStore {
             }
             Backing::ArtifactCompact { index, .. } => index.get(id).map(|&(_, _, len)| len),
         }
+    }
+
+    /// True when `id`'s bytes are, byte for byte, a Git LFS pointer (RFC 023 D-2/D-3). Decided once,
+    /// when the blob's bytes were already in hand (on [`ContentStore::insert`], or while verifying an
+    /// artifact's blob store on read) — this never reads a blob back just to answer.
+    #[must_use]
+    pub fn is_lfs_pointer(&self, id: &BlobId) -> bool {
+        self.lfs_pointers.contains(id)
     }
 
     /// True when `id` is present.

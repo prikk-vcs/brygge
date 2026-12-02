@@ -59,6 +59,7 @@ brygge encode git mapped.ir --out repo.git
   such, or a Subversion branch's earlier, deleted life under `--branch-lines`) lives under
   `refs/brygge/other/`, outside both, so it never reads as either.
 - **A sidecar report is written beside the repository** (`<dir>.brygge-report`) — see above.
+- **A Git LFS pointer is written back unchanged; the large file it names is not** (see the Git guide).
 - **The repository is bare.** Clone or push it; it has no working tree of its own.
 
 ## The mapping

@@ -8,6 +8,18 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+### Added
+
+- Every report names the Git LFS pointers an import carries: `Git LFS pointers: P path(s) in the
+  history, T at the branch and tag tips; the files they name were not read, imported or verified` (RFC
+  023). The artifact is unchanged.
+- `brygge_ir::lfs::is_pointer`, `ContentStore::is_lfs_pointer`, and `honesty`'s two sentence functions.
+
+### Breaking
+
+- Library only: `brygge_ir::honesty::FidelityReport` gains `lfs_pointer_paths` and `lfs_pointer_at_tips`,
+  and is now `#[non_exhaustive]`, so later fields are not breaking.
+
 ## [0.11.0] — 2026-12-01
 
 **Long runs.** A long `decode`, `encode git`, `transform` or `verify --against-source` can now be stopped

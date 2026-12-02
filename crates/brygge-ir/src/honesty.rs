@@ -21,6 +21,37 @@ pub const REPORT_VERSION: u32 = 3;
 /// `REPORT_VERSION`: shown by both `decode` and `inspect`, since both render one [`FidelityReport`].
 pub const SUBMODULES_REPORT_VERSION: u32 = 1;
 
+/// The Git LFS pointer sentence's own machine-key version (RFC 023 D-5), independent of
+/// `REPORT_VERSION` and of [`SUBMODULES_REPORT_VERSION`].
+pub const LFS_POINTERS_REPORT_VERSION: u32 = 1;
+
+/// The submodule sentence's fixed tail (RFC 021 D-5), after `"submodules: {p} path(s) in the history,
+/// {t} "`. The only copy of this wording — [`submodules_sentence`] is the only place it is built.
+pub const SUBMODULES_SENTENCE_TAIL: &str =
+    "at the branch and tag tips; their own repositories were not read, imported or verified";
+
+/// The Git LFS pointer sentence's fixed tail (RFC 023 D-5), after `"Git LFS pointers: {p} path(s) in
+/// the history, {t} "`. The only copy of this wording — [`lfs_pointers_sentence`] is the only place it
+/// is built.
+pub const LFS_POINTERS_SENTENCE_TAIL: &str =
+    "at the branch and tag tips; the files they name were not read, imported or verified";
+
+/// The submodule sentence, built from [`SUBMODULES_SENTENCE_TAIL`] — the one place this wording exists,
+/// shared by every site it reaches a reader (`decode`, `inspect`, `verify`, `encode git`'s `wrote …`
+/// line).
+#[must_use]
+pub fn submodules_sentence(paths: u64, at_tips: u64) -> String {
+    format!("submodules: {paths} path(s) in the history, {at_tips} {SUBMODULES_SENTENCE_TAIL}")
+}
+
+/// As [`submodules_sentence`], for Git LFS pointers (RFC 023 D-5).
+#[must_use]
+pub fn lfs_pointers_sentence(paths: u64, at_tips: u64) -> String {
+    format!(
+        "Git LFS pointers: {paths} path(s) in the history, {at_tips} {LFS_POINTERS_SENTENCE_TAIL}"
+    )
+}
+
 /// The `dropped` label for [`LossClass::Representation`] (matches [`class_label`]), used by
 /// [`FidelityReport::render_human`] to split the representation-class count onto its own "not history"
 /// line (handoff `cli-and-verify-handoff-v2.md` §3.4).
@@ -28,7 +59,12 @@ const REPRESENTATION_LABEL: &str = "representation";
 
 /// What an import preserved, derived, dropped, and flagged. Grouped counts are in sorted-key order for
 /// deterministic rendering.
+///
+/// `#[non_exhaustive]` since RFC 023 (0.12.0): a public field was added to this struct once already,
+/// for the submodule counts in 0.10.0, without saying so (RFC 023 D-6). This is the last such break —
+/// every later field added here is additive from now on.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FidelityReport {
     /// The machine-report contract version.
     pub report_version: u32,
@@ -62,6 +98,10 @@ pub struct FidelityReport {
     pub submodule_paths: u64,
     /// Distinct paths holding a submodule at any ref's own target (RFC 021 D-4's `T`).
     pub submodule_at_tips: u64,
+    /// Distinct paths that ever held a Git LFS pointer anywhere in the history (RFC 023 D-4's `P`).
+    pub lfs_pointer_paths: u64,
+    /// Distinct paths holding a Git LFS pointer at any ref's own target (RFC 023 D-4's `T`).
+    pub lfs_pointer_at_tips: u64,
 }
 
 /// Walk a status's own `Transformed`/`prior` chain, incrementing `counts[step]` once for every
@@ -120,13 +160,22 @@ pub fn summary(ir: &Ir) -> FidelityReport {
     }
 
     let mut submodule_paths_ever: BTreeSet<&str> = BTreeSet::new();
+    let mut lfs_pointer_paths_ever: BTreeSet<&str> = BTreeSet::new();
     for atom in &ir.atoms {
         for op in &atom.ops {
-            if matches!(op.content(), Some(Content::Submodule { .. })) {
-                submodule_paths_ever.insert(op.path());
+            match op.content() {
+                Some(Content::Submodule { .. }) => {
+                    submodule_paths_ever.insert(op.path());
+                }
+                Some(Content::Blob { blob, .. }) if ir.content.is_lfs_pointer(blob) => {
+                    lfs_pointer_paths_ever.insert(op.path());
+                }
+                _ => {}
             }
         }
     }
+
+    let tips = tips_of(ir);
 
     FidelityReport {
         report_version: REPORT_VERSION,
@@ -142,17 +191,27 @@ pub fn summary(ir: &Ir) -> FidelityReport {
         transformed_refs,
         transformed_drops,
         submodule_paths: submodule_paths_ever.len() as u64,
-        submodule_at_tips: submodules_at_tips(ir).len() as u64,
+        submodule_at_tips: tips.submodules.len() as u64,
+        lfs_pointer_paths: lfs_pointer_paths_ever.len() as u64,
+        lfs_pointer_at_tips: tips.lfs_pointers.len() as u64,
     }
 }
 
-/// Every path holding a submodule at any ref's own target commit (RFC 021 D-4's `T`): each atom's own
-/// submodule-path set is built incrementally from its first parent's set (mirroring
-/// `encode_git::check`'s tree-state walk, but tracking only submodule paths, since that is all `T`
-/// needs), assuming atoms are already in canonical, parents-before-children order — the same assumption
-/// `encode_git::write_stream` already makes. An atom's retained set is dropped once no later atom still
-/// needs it as a first-parent basis, so this never holds the whole history's states at once.
-fn submodules_at_tips(ir: &Ir) -> BTreeSet<String> {
+/// [`tips_of`]'s result: every path holding a submodule, or a Git LFS pointer, at any ref's own target
+/// commit (RFC 021 D-4's `T`, RFC 023 D-4's `T`) — one walk tracking both kinds, never two passes over
+/// the history.
+struct TipSets {
+    submodules: BTreeSet<String>,
+    lfs_pointers: BTreeSet<String>,
+}
+
+/// Every path holding a submodule, or a Git LFS pointer, at any ref's own target commit: each atom's
+/// own state is built incrementally from its first parent's state (mirroring `encode_git::check`'s
+/// tree-state walk, but tracking only these two path sets, since that is all `T` needs), assuming atoms
+/// are already in canonical, parents-before-children order — the same assumption
+/// `encode_git::write_stream` already makes. An atom's retained state is dropped once no later atom
+/// still needs it as a first-parent basis, so this never holds the whole history's states at once.
+fn tips_of(ir: &Ir) -> TipSets {
     let mut remaining: HashMap<AtomId, u32> = HashMap::new();
     for atom in &ir.atoms {
         if let Some(first) = atom.parents.first() {
@@ -161,25 +220,34 @@ fn submodules_at_tips(ir: &Ir) -> BTreeSet<String> {
     }
     let targets: HashSet<AtomId> = ir.refs.iter().map(|rf| rf.target).collect();
 
-    let mut state_of: HashMap<AtomId, Rc<BTreeSet<String>>> = HashMap::new();
-    let mut tips: BTreeSet<String> = BTreeSet::new();
+    type PathSets = (BTreeSet<String>, BTreeSet<String>);
+    let mut state_of: HashMap<AtomId, Rc<PathSets>> = HashMap::new();
+    let mut submodule_tips: BTreeSet<String> = BTreeSet::new();
+    let mut lfs_pointer_tips: BTreeSet<String> = BTreeSet::new();
     for atom in &ir.atoms {
-        let mut set: BTreeSet<String> = match atom.parents.first() {
+        let (mut submodules, mut lfs_pointers) = match atom.parents.first() {
             Some(p) => state_of.get(p).map(|rc| (**rc).clone()).unwrap_or_default(),
-            None => BTreeSet::new(),
+            None => (BTreeSet::new(), BTreeSet::new()),
         };
         for op in &atom.ops {
             match op.content() {
                 Some(Content::Submodule { .. }) => {
-                    set.insert(op.path().to_string());
+                    submodules.insert(op.path().to_string());
+                    lfs_pointers.remove(op.path());
+                }
+                Some(Content::Blob { blob, .. }) if ir.content.is_lfs_pointer(blob) => {
+                    lfs_pointers.insert(op.path().to_string());
+                    submodules.remove(op.path());
                 }
                 Some(Content::Blob { .. }) | None => {
-                    set.remove(op.path());
+                    submodules.remove(op.path());
+                    lfs_pointers.remove(op.path());
                 }
             }
         }
         if targets.contains(&atom.id) {
-            tips.extend(set.iter().cloned());
+            submodule_tips.extend(submodules.iter().cloned());
+            lfs_pointer_tips.extend(lfs_pointers.iter().cloned());
         }
         if let Some(first) = atom.parents.first() {
             if let Some(c) = remaining.get_mut(first) {
@@ -190,10 +258,13 @@ fn submodules_at_tips(ir: &Ir) -> BTreeSet<String> {
             }
         }
         if remaining.get(&atom.id).copied().unwrap_or(0) > 0 {
-            state_of.insert(atom.id, Rc::new(set));
+            state_of.insert(atom.id, Rc::new((submodules, lfs_pointers)));
         }
     }
-    tips
+    TipSets {
+        submodules: submodule_tips,
+        lfs_pointers: lfs_pointer_tips,
+    }
 }
 
 /// A label as a machine-output key segment: keys are `snake_case`, values (labels) stay `kebab-case`.
@@ -254,6 +325,20 @@ impl FidelityReport {
             let _ = writeln!(s, "decode_submodules_version={SUBMODULES_REPORT_VERSION}");
             let _ = writeln!(s, "decode.submodules.paths={}", self.submodule_paths);
             let _ = writeln!(s, "decode.submodules.at_tips={}", self.submodule_at_tips);
+        }
+        // RFC 023 D-5: as the submodule keys above, absent entirely when the history never held a
+        // Git LFS pointer.
+        if self.lfs_pointer_paths > 0 {
+            let _ = writeln!(
+                s,
+                "decode_lfs_pointers_version={LFS_POINTERS_REPORT_VERSION}"
+            );
+            let _ = writeln!(s, "decode.lfs_pointers.paths={}", self.lfs_pointer_paths);
+            let _ = writeln!(
+                s,
+                "decode.lfs_pointers.at_tips={}",
+                self.lfs_pointer_at_tips
+            );
         }
         s
     }
@@ -352,9 +437,17 @@ impl FidelityReport {
         if self.submodule_paths > 0 {
             let _ = writeln!(
                 s,
-                "submodules: {} path(s) in the history, {} at the branch and tag tips; their own \
-                 repositories were not read, imported or verified",
-                self.submodule_paths, self.submodule_at_tips
+                "{}",
+                submodules_sentence(self.submodule_paths, self.submodule_at_tips)
+            );
+        }
+        // RFC 023 D-5: directly after the submodule sentence, absent entirely when the history never
+        // held a Git LFS pointer.
+        if self.lfs_pointer_paths > 0 {
+            let _ = writeln!(
+                s,
+                "{}",
+                lfs_pointers_sentence(self.lfs_pointer_paths, self.lfs_pointer_at_tips)
             );
         }
         s

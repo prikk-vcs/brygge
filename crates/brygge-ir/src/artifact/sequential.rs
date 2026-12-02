@@ -183,20 +183,31 @@ impl<R: Read> SeqReader<R> {
     /// to a per-blob hasher, in bounded chunks — a fresh, exactly-sized `Vec<u8>` per chunk rather than
     /// a slice of one reused buffer, so nothing here indexes by a runtime value. A blob's bytes are
     /// never collected into one buffer (RFC 015 D-4: at most [`CHUNK`] of any one blob is ever in
-    /// memory at a time). Returns the blob's own content address.
-    pub(super) fn blob_body_hash(&mut self, len: u64) -> Result<[u8; 32]> {
+    /// memory at a time) — **except** when `len` is under 1,024 bytes (RFC 023 D-3), where `CHUNK`
+    /// (64 KiB) already covers the whole blob in one read, so keeping that one chunk costs nothing this
+    /// bound does not already pay for. Returns the blob's own content address, and that blob's bytes
+    /// when `len < 1024` — `Some` only then, used only to decide [`crate::lfs::is_pointer`] and dropped.
+    pub(super) fn blob_body_hash(&mut self, len: u64) -> Result<([u8; 32], Option<Vec<u8>>)> {
         let mut blob_hasher = Sha256::new();
         let mut remaining = len;
+        let mut small = if len < 1024 {
+            Some(Vec::with_capacity(usize::try_from(len).unwrap_or(0)))
+        } else {
+            None
+        };
         while remaining > 0 {
             let want = usize::try_from(remaining.min(CHUNK as u64)).unwrap_or(CHUNK);
             let mut buf = vec![0u8; want];
             self.r.read_exact(&mut buf).map_err(Error::io)?;
             self.hasher.update(&buf);
             blob_hasher.update(&buf);
+            if let Some(s) = &mut small {
+                s.extend_from_slice(&buf);
+            }
             self.consumed += want as u64;
             remaining -= want as u64;
         }
-        Ok(blob_hasher.finalize().into())
+        Ok((blob_hasher.finalize().into(), small))
     }
 
     /// After a structural error, abandon interpretation and read every remaining byte to the true end

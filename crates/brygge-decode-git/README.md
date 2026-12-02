@@ -70,7 +70,8 @@ the same concept in every decoder.
 | `sha256-object-format` | a repository with `extensions.objectFormat = sha256`; this build reads SHA-1 object stores only | convert to a SHA-1 repository, or wait for a release that reads SHA-256. There is no in-place conversion; for example, `git fast-export --all` from the repository into a new SHA-1 repository (`git init --object-format=sha1`, then `git fast-import`) works, and gives every commit a new SHA-1 id |
 
 **What it carries:** commits as atoms, tree differences as literal operations, commit ids and signatures
-opaquely, branches and tags, and a submodule as the path and commit it pins (since 0.10.0). The floor above is
+opaquely, branches and tags, and a submodule as the path and commit it pins (since 0.10.0), and a Git LFS
+pointer as the pointer it is. The floor above is
 refused, never approximated. The output is byte-deterministic whatever the packing, and `verify
 --against-source` checks it. Rename inference is off by default and, when on,
 marked *Derived* beside the literal ops. A **symbolic ref** (e.g. `refs/remotes/origin/HEAD`, which an

@@ -137,6 +137,7 @@ fn an_index_entry_past_the_end_of_a_truncated_spill_file_is_a_typed_error_not_a_
             index,
             dir: dir.clone(),
         },
+        lfs_pointers: BTreeSet::new(),
     };
     assert!(s.get(&id).is_err());
     let _ = std::fs::remove_dir_all(&dir);
@@ -156,6 +157,7 @@ fn a_write_error_on_the_spill_file_names_its_directory() {
             index: BTreeMap::new(),
             dir: dir.clone(),
         },
+        lfs_pointers: BTreeSet::new(),
     };
     let err = s.insert(b"content".to_vec()).unwrap_err();
     assert!(

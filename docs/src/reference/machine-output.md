@@ -117,6 +117,16 @@ otherwise, so an ordinary repository's report is unchanged.
 | `decode.submodules.paths` | distinct paths that ever held a submodule anywhere in the history | |
 | `decode.submodules.at_tips` | distinct paths holding a submodule at any ref's own target | |
 
+**Git LFS pointers (RFC 023 D-4/D-5), governed by its own `decode_lfs_pointers_version`, independent of
+`report_version` and of `decode_submodules_version`.** Appended after the submodule keys above, present
+only when the history holds at least one Git LFS pointer — absent entirely otherwise.
+
+| Key | Value | Enc. |
+|---|---|---|
+| `decode_lfs_pointers_version` | `1` | |
+| `decode.lfs_pointers.paths` | distinct paths that ever held a Git LFS pointer anywhere in the history | |
+| `decode.lfs_pointers.at_tips` | distinct paths holding a Git LFS pointer at any ref's own target | |
+
 ### 3.2 The transform chain — `inspect` (governed by `inspect_version`)
 
 Printed right after §3.1's lines, for **any** `inspect <artifact>` call (RFC 018 D-5, batch T) —
@@ -352,6 +362,8 @@ can run the same check again afterward over a repository brygge did write.
 | `encode_git.flagged.<kind>` | as `flagged.<kind>` in the fidelity report (§3.1) | |
 | `encode_git.submodules.paths` | as `decode.submodules.paths` above (RFC 021 D-4); present only when the artifact holds at least one submodule | |
 | `encode_git.submodules.at_tips` | as `decode.submodules.at_tips` above; present only alongside `encode_git.submodules.paths` | |
+| `encode_git.lfs_pointers.paths` | as `decode.lfs_pointers.paths` above (RFC 023 D-4); present only when the artifact holds at least one Git LFS pointer | |
+| `encode_git.lfs_pointers.at_tips` | as `decode.lfs_pointers.at_tips` above; present only alongside `encode_git.lfs_pointers.paths` | |
 | `encode_git.supplied.<field>` | how many times that field was `Brygge-Supplied` | ● |
 | `encode_git.altered.<field>` | how many times that field was `Brygge-Altered` | ● |
 | `encode_git.unplaced_ref_transform.N` | a `Transformed` mark on a ref with no message of its own to carry it (a lightweight tag, a branch, a bookmark, a named branch, or an `Other` ref) — one line per such ref, naming it | ● |
