@@ -3,6 +3,16 @@
 **Status.** **Accepted (2026-12-02)** by the owner: "RFC 023 is accepted." Handoffs: `rfcs/handoffs/023-git-lfs-pointers/`.
 Proposed the same day by the architect. The owner's decision it rests on, also made that day: Git LFS is carried and
 named, not refused (review 227 §6, ruled in 228).
+**Refinement at batch L (the architect, 2026-12-02, review 233):**
+- **`verify` states both sentences.** D-5 listed `verify`, but `verify` printed no fidelity report, and RFC 021 never
+  wired the submodule sentence to it. A reader of `corresponds` could take it to cover what was never read. So
+  `verify` prints the submodule and Git LFS pointer blocks exactly as `inspect` does, from the same functions:
+  - human: after its `authorship:` line;
+  - machine: after `verify.authorship=unverifiable`, each block under its own version key, so `verify_version`
+    stays 5.
+- **`encode_git_version` becomes 3,** under `machine-output.md`'s rule that a version is bumped whenever a key is
+  added. The sidecar gains `encode_git.lfs_pointers.*`; 0.10.0 had added `encode_git.submodules.*` without a bump.
+- **D-2.5's "at most once" includes `version`:** a later line whose key is `version` is refused.
 
 ## Summary
 
