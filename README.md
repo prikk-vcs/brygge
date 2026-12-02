@@ -110,7 +110,8 @@ Each source has a user guide with the details, including what it refuses and wha
 
 - **Git** ([guide](docs/src/guide/git.md)) — a real history graph from branches and tags, every object
   verified against its id. Renames are *inferred* only with `--infer-renames`, and are then marked
-  `derived`. Submodules, replace refs, grafts and shallow clones are among the shapes refused.
+  `derived`. A submodule is carried as the path and commit it pins; its own repository is not read. Replace
+  refs, grafts and shallow clones are among the shapes refused.
 - **Mercurial** ([guide](docs/src/guide/hg.md)) — what the repository would publish (the changesets
   `hg clone` shares), every revision verified against its node. Renames and copies the source recorded
   come through as *stated*, not guessed. Subrepositories, largefiles, lfs and censored revisions are among
