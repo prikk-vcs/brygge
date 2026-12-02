@@ -59,7 +59,6 @@ the same concept in every decoder.
 
 | Identifier | What is refused | What you can do |
 |---|---|---|
-| `submodule` | a tree entry that is a submodule (gitlink) pointing outside the repository | decode the submodule's own repository separately; brygge does not follow the gitlink |
 | `replace-ref` | any `refs/replace/*` ref, which rewrites the object graph a reader would see | delete the replace ref if it is unwanted (`git replace -d <object>`), or, in a **copy** of the repository, make the rewrite permanent (`git filter-repo`) and then delete it |
 | `grafts` | an `info/grafts` file, which rewrites ancestry | delete `info/grafts` if it is unwanted, or, in a **copy** of the repository, make the graft permanent (`git filter-repo`) |
 | `shallow-clone` | a shallow clone (a `shallow` file): truncated history that would look whole | in a **copy** of the repository, `git fetch --unshallow`, then decode the copy |
@@ -70,9 +69,10 @@ the same concept in every decoder.
 | `non-utf8-commit-header-name` | a commit carrying an extra header whose name is not valid UTF-8 | none without rewriting the commit (in a **copy** of the repository); report the repository if it is genuine |
 | `sha256-object-format` | a repository with `extensions.objectFormat = sha256`; this build reads SHA-1 object stores only | convert to a SHA-1 repository, or wait for a release that reads SHA-256. There is no in-place conversion; for example, `git fast-export --all` from the repository into a new SHA-1 repository (`git init --object-format=sha1`, then `git fast-import`) works, and gives every commit a new SHA-1 id |
 
-Status: **Released in brygge 0.1.0** — commits→atoms, tree-snapshot diff→literal ops,
-opaque SHA/signature, branches+tags, the floor above (refused, never approximated), the representation loss boundary, byte-deterministic (pack-independent) output,
-`verify --against-source`, and the full CLI surface. Rename inference is off by default and, when on,
+**What it carries:** commits as atoms, tree differences as literal operations, commit ids and signatures
+opaquely, branches and tags, and a submodule as the path and commit it pins (since 0.10.0). The floor above is
+refused, never approximated. The output is byte-deterministic whatever the packing, and `verify
+--against-source` checks it. Rename inference is off by default and, when on,
 marked *Derived* beside the literal ops. A **symbolic ref** (e.g. `refs/remotes/origin/HEAD`, which an
 ordinary `git clone` always creates) is not carried as a ref in any namespace — the IR has no alias
 concept — and is recorded as a `symbolic refs (N)` drop; its target, if any, is a distinct ref this same
