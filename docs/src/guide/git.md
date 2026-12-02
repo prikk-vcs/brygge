@@ -98,7 +98,7 @@ exit `10` (recorded loss).
 
 A refusal exits `20`, names the identifier below, and writes nothing.
 
-| Identifier | Refused | What you can do |
+| Identifier | What is refused | What you can do |
 |---|---|---|
 | `replace-ref` | any `refs/replace/*` ref | `git replace -d <object>` if unwanted, or make it permanent (`git filter-repo`) |
 | `grafts` | an `info/grafts` file | make it permanent (`git filter-repo`), or delete it if unwanted |

@@ -172,6 +172,9 @@ jobs:
           fetch-depth: 0
       - name: Relative links in documentation
         run: ./tools/check-links.sh
+      # Batch B §2, G-2: runs on every branch (unlike the Docs workflow, which deploys from `main` only).
+      - name: Floor tables (README = guide)
+        run: ./tools/check-floor-tables.sh
       # P-3 (RFC 022 incident 094): a program that re-runs its own executable is allowed only at a
       # reviewed site; this fails on any other, so a future mistake like the watchdog's cannot reach
       # `main` unnoticed.

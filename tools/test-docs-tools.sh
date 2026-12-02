@@ -5,6 +5,8 @@
 #     outside-the-book rule applies only to the book.
 #   tools/build-book.sh: a book that builds clean passes; a book that makes mdBook warn (an unclosed HTML tag)
 #     fails, though `mdbook build` itself exits 0.
+#   tools/check-floor-tables.sh (batch B §2, G-2): a guide whose floor table matches its crate README passes;
+#     a missing row, a reordered row, or a second header fails.
 #
 # Usage: tools/test-docs-tools.sh    (needs the pinned mdBook: tools/install-mdbook.sh)
 set -euo pipefail
@@ -128,5 +130,85 @@ fi
 grep -q "unclosed HTML tag" "$scratch/out" && grep -q "must build clean" "$scratch/out"
 passed=$((passed + 1))
 echo "ok   build-book: an unclosed HTML tag (mdBook exits 0, warns) fails the script"
+
+# ---- tools/check-floor-tables.sh -------------------------------------------------------------------------
+floor_check=$PWD/tools/check-floor-tables.sh
+header='| Identifier | What is refused | What you can do |'
+new_floor_tree() {
+    n=$((n + 1))
+    tree=$scratch/f$n
+    mkdir -p "$tree/crates/brygge-decode-git" "$tree/crates/brygge-decode-hg" \
+        "$tree/crates/brygge-decode-svn" "$tree/crates/brygge-decode-cvs" "$tree/docs/src/guide"
+    # The other three crates start matching (git is the one each test case below exercises).
+    for c in hg svn cvs; do
+        write_table "$tree/crates/brygge-decode-$c/README.md" '| `z` | x | y |'
+        write_table "$tree/docs/src/guide/$c.md" '| `z` | x | y |'
+    done
+}
+# readme_table/guide_table <body-lines...>: write a floor table with the standard header and separator,
+# body lines given one per argument.
+write_table() {
+    local file=$1
+    shift
+    {
+        printf '%s\n' "$header"
+        printf '|---|---|---|\n'
+        for row in "$@"; do
+            printf '%s\n' "$row"
+        done
+    } >"$file"
+}
+floor_expect_pass() {
+    local what=$1
+    if ! "$floor_check" "$tree" >"$scratch/out" 2>&1; then
+        cat "$scratch/out" >&2
+        echo "FAIL $what: expected a pass" >&2
+        exit 1
+    fi
+    passed=$((passed + 1))
+    echo "ok   $what"
+}
+floor_expect_fail() {
+    local what=$1 needle=$2
+    if "$floor_check" "$tree" >"$scratch/out" 2>&1; then
+        cat "$scratch/out" >&2
+        echo "FAIL $what: expected a failure" >&2
+        exit 1
+    fi
+    grep -qF -- "$needle" "$scratch/out" || {
+        cat "$scratch/out" >&2
+        echo "FAIL $what: the failure did not say '$needle'" >&2
+        exit 1
+    }
+    passed=$((passed + 1))
+    echo "ok   $what"
+}
+
+new_floor_tree
+write_table "$tree/crates/brygge-decode-git/README.md" '| `a` | x | y |' '| `b` | x | y |'
+write_table "$tree/docs/src/guide/git.md" '| `a` | x | y |' '| `b` | x | y |'
+floor_expect_pass "equal floor tables pass"
+
+new_floor_tree
+write_table "$tree/crates/brygge-decode-git/README.md" '| `a` | x | y |' '| `b` | x | y |'
+write_table "$tree/docs/src/guide/git.md" '| `a` | x | y |'
+floor_expect_fail "a missing row fails" "MISMATCH: git"
+
+new_floor_tree
+write_table "$tree/crates/brygge-decode-git/README.md" '| `a` | x | y |' '| `b` | x | y |'
+write_table "$tree/docs/src/guide/git.md" '| `b` | x | y |' '| `a` | x | y |'
+floor_expect_fail "a reordered row fails" "MISMATCH: git"
+
+new_floor_tree
+write_table "$tree/crates/brygge-decode-git/README.md" '| `a` | x | y |'
+{
+    printf '%s\n' "$header"
+    printf '|---|---|---|\n'
+    printf '| `a` | x | y |\n'
+    printf '%s\n' "$header"
+    printf '|---|---|---|\n'
+    printf '| `a` | x | y |\n'
+} >"$tree/docs/src/guide/git.md"
+floor_expect_fail "a second header in the guide fails" "MISMATCH: git"
 
 echo "all $passed documentation-tool tests passed"

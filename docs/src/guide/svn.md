@@ -241,13 +241,17 @@ or tag it touches**, holding only that root's own files, at the root of its tree
 
 A refusal exits `20` and says why; nothing is written.
 
-| Refused | What you can do |
-|---|---|
-| `svn-externals`: any node with an `svn:externals` property, which reaches into other repositories | in a **copy** of the repository, remove the property, or export the referenced content into the tree; then dump the copy again |
-| `remote-source`: a URL instead of a local repository | make a local copy with `svnrdump dump <url> > repo.dump`, run yourself, and give brygge the dumpfile |
-| a dump whose text deltas are **svndiff version 1 or 2** (compressed) | dump again with `svnadmin dump` (fulltext or `--deltas`) or with `svnrdump` |
-| a dump format version other than 1–3 | dump with a current `svnadmin` |
-| a dump over 8 GiB, or one node's text over 1 GiB | refused before it is read into memory (or allocated); larger dumps are not supported (streaming is deferred by measurement, RFC 010) |
+| Identifier | What is refused | What you can do |
+|---|---|---|
+| `svn-externals` | any node with an `svn:externals` property, which reaches into other repositories | in a **copy** of the repository, remove the property, or export the referenced content into the tree; then dump the copy again |
+| `remote-source` | a URL instead of a local repository | make a local copy with `svnrdump dump <url> > repo.dump`, run yourself, and give brygge the dumpfile |
+
+These also exit `20`, as format or size refusals, not floor items:
+- a dump whose text deltas are **svndiff version 1 or 2** (compressed): dump again with `svnadmin dump`
+  (fulltext or `--deltas`) or with `svnrdump`;
+- a dump format version other than 1–3: dump with a current `svnadmin`;
+- a dump over 8 GiB, or one node's text over 1 GiB: refused before it is read into memory (or allocated);
+  larger dumps are not supported (streaming is deferred by measurement, RFC 010).
 
 An **incremental delta dump** (a delta against a revision the dump does not hold) is a read error, not a
 refusal of a feature: exit `1`, naming the path (see "Dump forms").

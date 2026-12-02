@@ -94,19 +94,23 @@ are imported only with `--reconstruct-refs`, and only the ones that have a name.
 
 ## Repositories brygge refuses
 
-A refusal exits `20` and names the file or symbol; nothing is written. Besides a remote (`:pserver:`)
-source, a symlink, a path in both `Attic/` and live, and a non-UTF-8 path, two more shapes are refused
-because there is no honest way to import them:
+A refusal exits `20` and names the file or symbol; nothing is written.
 
-- **`default-branch-with-later-trunk`** — a file whose default (vendor) `branch` is still set, but which
-  also has trunk revisions after that branch's branch point (possible with `cvs admin -b`). A checkout
-  gives the branch tip while the trunk moved on, so the file has no single main line. In a **copy** of the
-  repository, reset the default branch with `cvs admin -b` (no argument) on that file, or repair it by
-  hand, then import the copy. The consequence: the file's main line then follows the trunk, and the vendor
-  branch's revisions are counted as branch revisions and not imported.
-- **`non-utf8-symbol-name`** — a tag or branch symbol whose name is not valid UTF-8 (shown with `\xNN`
-  for the invalid bytes). Ref names in the IR are text and are never converted lossily. In a **copy** of the
-  repository, rename or remove the symbol (`cvs rtag -d` / `cvs rtag -r`), then import the copy.
+| Identifier | What is refused | What you can do |
+|---|---|---|
+| `remote-source` | a `:pserver:` / `:ext:` CVSROOT or a URL; brygge never runs a `cvs` client or touches the network | copy the repository's `,v` files to a local directory (e.g. with `rsync`) and give brygge that |
+| `whole-import-under-confidence-floor` | a history in which **no** reconstructed changeset reaches the confidence floor, so nothing could be imported as a changeset with any confidence | there is no option to import it anyway in this version; keep the source repository (bulk imports and commits with skewed clocks are the usual cause of low scores) |
+| `path-in-attic-and-live` | the same repository-relative path present as both `dir/f,v` and `dir/Attic/f,v` — an inconsistent repository | in a **copy** of the repository, repair it (for instance with `cvs admin` or by hand) so each path is in one place, then decode the copy |
+| `symlink-in-repository` | a symlink anywhere under the repository root, file or directory; brygge reads only the repository it is given and never follows links | replace the link with the real file or directory, or remove it, in a copy of the repository |
+| `non-utf8-path` | a path component that is not valid UTF-8 (shown with each invalid byte as `\xNN`) | rename the file in a copy of the repository |
+| `non-utf8-symbol-name` | a tag or branch name that is not valid UTF-8 (shown as `\xNN`) | in a **copy** of the repository, rename or remove the symbol (`cvs rtag -d` / `cvs rtag -r`), then import the copy |
+| `default-branch-with-later-trunk` | a file whose default (vendor) branch is set but which also has trunk revisions after that branch's branch point (possible with `cvs admin -b`), so its main line is ambiguous | in a **copy** of the repository, reset the default branch with `cvs admin -b` (no argument) on that file, or repair it by hand, then import the copy |
+
+**`non-utf8-symbol-name`:** ref names in the IR are text and are never converted lossily.
+
+**`default-branch-with-later-trunk`:** a checkout gives the branch tip while the trunk moved on, so the file
+has no single main line. The consequence: the file's main line then follows the trunk, and the vendor
+branch's revisions are counted as branch revisions and not imported.
 
 ## Seeing a repository's branches before migrating
 

@@ -91,4 +91,21 @@ pub(crate) fn readable_summary() -> String {
 }
 
 #[cfg(test)]
+mod readme {
+    //! Batch B §2, G-3: the README's stated contract version is [`super::CURRENT`].
+
+    use super::CURRENT;
+
+    #[test]
+    fn readme_states_the_current_contract_version() {
+        let readme = include_str!("../README.md");
+        let needle = format!("**IR contract `{CURRENT}`:**");
+        assert!(
+            readme.contains(&needle),
+            "README does not contain {needle:?} (contract version CURRENT = {CURRENT})"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests;

@@ -84,18 +84,18 @@ The first two are storage representation only. If anything else is recorded, `de
 A refusal exits `20`, names what was refused, and writes nothing (an existing artifact at `--out` is left
 untouched).
 
-| Refused | Identifier | What you can do |
+| Identifier | What is refused | What you can do |
 |---|---|---|
-| subrepositories (`.hgsub`, `.hgsubstate`) | `subrepo` | decode each subrepository separately |
-| the `largefiles` extension | `largefiles` | convert the large files to ordinary files (`hg lfconvert --to-normal <repository> <new copy>` writes a converted copy), then decode the copy |
-| the `lfs` extension | `lfs` | in a copy of the repository, convert the tracked files back to ordinary files, then decode the copy |
-| a censored revision | `censored-revision` | none: the content no longer exists; keep the source repository |
-| a merge in progress (`.hg/merge/state2`) | `unfinished-merge` | finish the merge (`hg resolve`, then `hg commit`) or abort it (`hg merge --abort`), then decode again |
-| a changeset extra whose key is not valid UTF-8 | `non-utf8-extra-key` | none without rewriting history; keep the source repository |
-| a file path that is not valid UTF-8 (shown as `\xNN`) | `non-utf8-path` | rename the file in a copy of the repository |
-| a narrow clone's ellipsis revision | `ellipsis-revision` | decode the full repository the narrow clone came from |
-| an externally stored revision | `external-storage-revision` | as for `lfs` |
-| a revision flag Mercurial does not define | `unknown-revision-flag` | none; Mercurial refuses it too |
+| `subrepo` | subrepositories (`.hgsub`, `.hgsubstate`) | decode each subrepository separately |
+| `largefiles` | the `largefiles` extension | convert the large files to ordinary files (`hg lfconvert --to-normal <repository> <new copy>` writes a converted copy), then decode the copy |
+| `lfs` | the `lfs` extension | in a copy of the repository, convert the tracked files back to ordinary files, then decode the copy |
+| `censored-revision` | a censored revision | none: the content no longer exists; keep the source repository |
+| `unfinished-merge` | a merge in progress (`.hg/merge/state2`) | finish the merge (`hg resolve`, then `hg commit`) or abort it (`hg merge --abort`), then decode again |
+| `non-utf8-extra-key` | a changeset extra whose key is not valid UTF-8 | none without rewriting history; keep the source repository |
+| `non-utf8-path` | a file path that is not valid UTF-8 (shown as `\xNN`) | rename the file in a copy of the repository |
+| `ellipsis-revision` | a narrow clone's ellipsis revision | decode the full repository the narrow clone came from |
+| `external-storage-revision` | an externally stored revision | as for `lfs` |
+| `unknown-revision-flag` | a revision flag Mercurial does not define | none; Mercurial refuses it too |
 
 These also exit `20`:
 - **A format this build does not read:** a `.hg/requires` entry such as `revlogv2`, `treemanifest`, a
