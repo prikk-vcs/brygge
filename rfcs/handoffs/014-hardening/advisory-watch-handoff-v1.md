@@ -42,7 +42,7 @@ RFC 014 D-7's text:
 
 ## 3. Every other mention
 
-- **`rfcs/accepted/012-release-automation.md`,** D-7: add one line under the heading: "**Amended by RFC 014
+- **`rfcs/done/012-release-automation.md`,** D-7: add one line under the heading: "**Amended by RFC 014
   D-7 (2026-10-17):** the job is `advisory-watch.yml`, framed as the one poll of an external source; see
   `GOVERNANCE.md`." Leave the original text below it.
 - **Search the repository** for `security-audit`, `Scheduled Security Audit` and `weekly`, excluding

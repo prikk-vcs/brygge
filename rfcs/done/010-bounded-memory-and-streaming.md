@@ -6,6 +6,10 @@ every decoder RFC (004–007) as "correctness and determinism first." Cross-cutt
 at its limit, the artifact writer), settled as a design before implementation. **No IR contract change**
 (D-1); the frozen 1.0.0 artifact bytes are unaffected.
 
+**Done (2026-12-02).** Increment 1 shipped in 0.1.0, and increments 3, 3b and 5 in 0.2.0. Increments 2 and 4 were
+not built: their need was met by RFC 015 (0.5.0: a streaming writer and reader, and a disk-backed content store)
+and, for Subversion, by RFC 020 (0.9.0: the shared tree).
+
 **Implementation status. Increment 1 built and green** (`brygge-decode-svn`): snapshot retention is now
 bounded to the revisions a `copyfrom` names (plus the rolling previous tree), turning
 O(revisions × tree) scratch into O(copy-targets × tree). Local change to `decode.rs`/`tree.rs`, no format

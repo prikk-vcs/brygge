@@ -10,6 +10,9 @@ approval gate of D-2 is removed, because it "does not match v0 development: too 
 release". The `release` environment stays, without a required reviewer. The owner's authorization is the
 go-ahead given before the architect pushes the tag.
 
+**Done (2026-12-02): implemented in 0.1.1,** the first release cut by `release.yml`, as amended above. Every
+release since has been cut by it.
+
 ## Summary
 
 - **Today, a brygge release is a manual sequence** of tag, `cargo publish`, install check and GitHub
