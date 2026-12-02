@@ -105,6 +105,7 @@ A refusal exits `20` and names the file or symbol; nothing is written.
 | `non-utf8-path` | a path component that is not valid UTF-8 (shown with each invalid byte as `\xNN`) | rename the file in a copy of the repository |
 | `non-utf8-symbol-name` | a tag or branch name that is not valid UTF-8 (shown as `\xNN`) | in a **copy** of the repository, rename or remove the symbol (`cvs rtag -d` / `cvs rtag -r`), then import the copy |
 | `default-branch-with-later-trunk` | a file whose default (vendor) branch is set but which also has trunk revisions after that branch's branch point (possible with `cvs admin -b`), so its main line is ambiguous | in a **copy** of the repository, reset the default branch with `cvs admin -b` (no argument) on that file, or repair it by hand, then import the copy |
+| `reconstruct-refs-trunk-collision` | with `--reconstruct-refs` only: a tag or branch symbol named `trunk`, the name reserved for the reconstructed main line | in a **copy** of the repository, rename the symbol (re-tag under another name and delete `trunk`), then import the copy; or decode without `--reconstruct-refs`, which imports the main line only |
 
 **`non-utf8-symbol-name`:** ref names in the IR are text and are never converted lossily.
 

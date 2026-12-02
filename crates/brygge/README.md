@@ -51,7 +51,7 @@ brygge transform --list [--format human|machine]
   `--against-source` also decodes the source again and reports, separately, whether the two correspond.
 - **`encode git`** writes a new bare Git repository from an artifact. Every commit carries trailers naming where it
   came from, and the result is checked against the artifact before it is handed over.
-  **`encode <target>`** runs an external encoder plugin, `brygge-encode-<target>`, found on `PATH` only, after
+- **`encode <target>`** runs an external encoder plugin, `brygge-encode-<target>`, found on `PATH` only, after
   verifying the artifact. The plugin is not part of brygge, and brygge says so. The built-in prikk encoder is
   planned.
 - **`transform`** runs an external transform plugin, `brygge-transform-<name>`, and checks its output against its
@@ -83,7 +83,7 @@ no one. Every piece of text from a repository is escaped before it reaches your 
 - Security model: <https://github.com/prikk-vcs/brygge/blob/main/docs/src/brygge-03-threat-model-v0.1.md>
 - Changes: <https://github.com/prikk-vcs/brygge/blob/main/CHANGELOG.md>
 
-brygge decodes, inspects and verifies. It has no encoder yet: the first, for prikk, waits on prikk's
+brygge decodes, inspects, verifies, transforms, and encodes to Git. Its encoder for prikk waits on prikk's
 import foundations.
 
 License: Apache-2.0.

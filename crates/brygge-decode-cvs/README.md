@@ -42,6 +42,7 @@ identifiers are also recorded in every artifact's provenance as `params["floor"]
 | `non-utf8-path` | a path component that is not valid UTF-8 (shown with each invalid byte as `\xNN`) | rename the file in a copy of the repository |
 | `non-utf8-symbol-name` | a tag or branch name that is not valid UTF-8 (shown as `\xNN`) | rename the symbol in a copy of the repository (re-tag under a UTF-8 name and delete the old symbol) |
 | `default-branch-with-later-trunk` | a file whose default (vendor) branch is set but which also has trunk revisions after that branch's branch point (possible with `cvs admin -b`), so its main line is ambiguous | in a **copy** of the repository, run `cvs admin -b` with no argument on the file to reset the default branch, then decode the copy. Consequence: the file's main line then follows the trunk, and the vendor branch's revisions are counted as branch revisions and not imported |
+| `reconstruct-refs-trunk-collision` | with `--reconstruct-refs` only: a tag or branch symbol named `trunk`, the name reserved for the reconstructed main line | in a **copy** of the repository, rename the symbol (re-tag under another name and delete `trunk`), then import the copy; or decode without `--reconstruct-refs`, which imports the main line only |
 
 Not floor features: a file, file count or delta chain over a ceiling (below) is refused with exit 20, and a
 malformed `,v` file is a read error (exit 1).

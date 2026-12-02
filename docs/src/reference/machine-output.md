@@ -497,7 +497,7 @@ or writing `--out`), `1` as for any command. `--out` naming the same file as `<a
 
 ## 5. Examples
 
-Real output of brygge 0.1.0 on a two-commit Git repository with a rename and an annotated tag, decoded
+Real output of brygge 0.11.0 on a two-commit Git repository with a rename and an annotated tag, decoded
 with rename inference. Ids depend on the commits' exact bytes.
 
 `brygge decode git repo --out repo.ir --infer-renames --format machine` (exit `0`):
@@ -517,31 +517,33 @@ dropped.representation=3
 
 ```text
 inspect_version=4
-contract_version=0.3.0
-atom.0.id=40c88458f2adab841b4353ad79f99c845609fdc74b5e4d5a3910406f5947175d
+contract_version=0.4.0
+atom.0.id=5a1c9e9a965e95ea314ae2e3dc13c0bce1380acc8652474fbaa753453dcfe313
 atom.0.status=stated
-atom.0.source_id=9dcbe4988473481fe5490b12403c1603b1a814c1
+atom.0.source_id=f5dc15305e7122be00662bf1fd045cb778d7a7b7
 atom.0.ops=1
+atom.0.submodule_ops=0
 atom.0.parents=0
 atom.0.message=first%20commit%0A
-atom.1.id=4f14ba03b534cbe7961cd07dc3ac24519610fb75fff2f1b891bb47a862119019
+atom.1.id=542df1ce1a9b371c1f1de8788c5a354fd84493f026b5dd491f10d1faa9f8eec5
 atom.1.status=stated
-atom.1.source_id=7c702384c1b99eb1b3a9ccd42daeee929ed8de91
+atom.1.source_id=420b94b03798362a64d3c9082e00039811aae80b
 atom.1.ops=2
+atom.1.submodule_ops=0
 atom.1.parents=1
 atom.1.message=rename%20%3D%20move%0A
 atom.1.copy.0.from=a.txt
-atom.1.copy.0.from_atom=40c88458f2adab841b4353ad79f99c845609fdc74b5e4d5a3910406f5947175d
+atom.1.copy.0.from_atom=5a1c9e9a965e95ea314ae2e3dc13c0bce1380acc8652474fbaa753453dcfe313
 atom.1.copy.0.to=b.txt
 atom.1.copy.0.status=derived:inferred-rename
 atom.1.copy.0.move=true
 ref.0.name=master
 ref.0.kind=branch
-ref.0.target=4f14ba03b534cbe7961cd07dc3ac24519610fb75fff2f1b891bb47a862119019
+ref.0.target=542df1ce1a9b371c1f1de8788c5a354fd84493f026b5dd491f10d1faa9f8eec5
 ref.0.status=stated
 ref.1.name=v1
 ref.1.kind=tag
-ref.1.target=4f14ba03b534cbe7961cd07dc3ac24519610fb75fff2f1b891bb47a862119019
+ref.1.target=542df1ce1a9b371c1f1de8788c5a354fd84493f026b5dd491f10d1faa9f8eec5
 ref.1.status=stated
 loss.0.class=representation
 loss.0.what=index%20and%20working%20tree

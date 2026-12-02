@@ -42,7 +42,7 @@ Silicon) and Windows (x86_64) are attached to every
 brygge decode git /path/to/repo --out repo.ir     # or hg | svn | cvs
 brygge inspect repo.ir                            # the fidelity report: carried, derived, dropped, flagged
 brygge verify repo.ir --against-source /path/to/repo
-brygge encode <target> repo.ir                     # through an external encoder plugin
+brygge encode git repo.ir --out repo.git          # a new Git repository, checked against the artifact
 ```
 
 ## If a run is stopped
@@ -70,7 +70,7 @@ exit status a stop leaves behind.
 - **Writing an encoder or a transform:** [Writing an encoder](reference/writing-an-encoder.md) and
   [Writing a transform](reference/writing-a-transform.md): the rules a plugin must keep, and how brygge runs it.
 - **Reading or writing artifacts yourself:** [the IR artifact format](reference/ir-artifact-format.md),
-  contract 0.3.0 (still reads 0.2.0).
+  contract 0.4.0 (still reads 0.2.0 and 0.3.0).
 - **What brygge defends, and how:** [the threat model](brygge-03-threat-model-v0.1.md).
 - **The source code, the design decisions (RFCs) and the change log:** the
   [repository on GitHub](https://github.com/prikk-vcs/brygge).

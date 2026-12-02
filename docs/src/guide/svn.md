@@ -251,7 +251,7 @@ These also exit `20`, as format or size refusals, not floor items:
   (fulltext or `--deltas`) or with `svnrdump`;
 - a dump format version other than 1–3: dump with a current `svnadmin`;
 - a dump over 8 GiB, or one node's text over 1 GiB: refused before it is read into memory (or allocated);
-  larger dumps are not supported (streaming is deferred by measurement, RFC 010).
+  larger dumps are not supported.
 
 An **incremental delta dump** (a delta against a revision the dump does not hold) is a read error, not a
 refusal of a feature: exit `1`, naming the path (see "Dump forms").

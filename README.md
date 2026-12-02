@@ -144,20 +144,20 @@ not apply to). The machine output is specified in
   surface), `-03-threat-model` (what it defends and how). brygge parses untrusted input; the threat model
   is a first-class deliverable.
 - **Reference:** the IR artifact format ([`docs/src/reference/ir-artifact-format.md`](docs/src/reference/ir-artifact-format.md),
-  contract 0.3.0) and the machine output ([`docs/src/reference/machine-output.md`](docs/src/reference/machine-output.md)).
-- **Decisions:** `rfcs/`: one RFC per source decoder (004 Git, 005 Mercurial, 006 Subversion, 007 CVS),
-  the IR foundations (001/002/003) and their re-cut (011), the dependency-surface policy (009), and bounded
-  memory (010).
+  contract 0.4.0; brygge still reads 0.2.0 and 0.3.0) and the machine output ([`docs/src/reference/machine-output.md`](docs/src/reference/machine-output.md)).
+- **Decisions:** `rfcs/`, one RFC per design decision; [`rfcs/README.md`](rfcs/README.md) indexes them by
+  state.
 - **Changes:** [`CHANGELOG.md`](CHANGELOG.md).
 - **Contributing / maintaining:** start at
   [`HANDOFF.md`](docs/src/development/handoffs/HANDOFF.md) (status, invariants, architecture, the
   backlog, and how to build and gate), then
   [`GOVERNANCE.md`](docs/src/development/handoffs/GOVERNANCE.md) (who decides what) and
   [`ROADMAP.md`](ROADMAP.md).
-- **`encode` runs external encoder plugins only** (`brygge-encode-<target>`, found on `PATH`); brygge
-  supports none of them itself — see [`docs/src/reference/writing-an-encoder.md`](docs/src/reference/writing-an-encoder.md)
-  if you want to build one. `encode prikk` is reserved for the built-in encoder (RFC 008), which still
-  waits on prikk's import foundations (`ROADMAP.md`, Track B).
+- **`encode git` is brygge's own encoder.** For any other target, `encode <target>` runs an external encoder
+  plugin (`brygge-encode-<target>`, found on `PATH`), labelled as not part of brygge; see
+  [`docs/src/reference/writing-an-encoder.md`](docs/src/reference/writing-an-encoder.md) if you want to build
+  one. `encode prikk` is reserved for the built-in prikk encoder (RFC 008), which still waits on prikk's import
+  foundations (`ROADMAP.md`, Track B).
 - **`transform` runs external transform plugins the same way** (`brygge-transform-<name>`, found on
   `PATH`), checking the plugin's own output for honesty before accepting it — see
   [`docs/src/reference/writing-a-transform.md`](docs/src/reference/writing-a-transform.md) if you want to
