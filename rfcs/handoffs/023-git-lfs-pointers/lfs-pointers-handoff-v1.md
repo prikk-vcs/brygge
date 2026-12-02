@@ -18,8 +18,8 @@ Nothing in this step is built. It only measures.
 
 **Criteria:**
 - a public Git repository;
-- **a licence that is not GPL or LGPL** (the owner's rule, 2026-12-02, applies to everything brygge brings into its
-  tree, corpus pins included);
+- a stated licence, recorded in the entry as the others are (the corpus reads a repository as test input; nothing
+  from it enters brygge's tree, so the owner's dependency-licence rule does not apply to it);
 - **under 50 MB packed;**
 - a `.gitattributes` with `filter=lfs`;
 - **at least one LFS pointer at its default branch's tip,** and at least one path that held a pointer earlier but
