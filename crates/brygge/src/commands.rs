@@ -2657,6 +2657,8 @@ fn target_diff_summary(diffs: &[String]) -> String {
 /// pipe mid-report is no different from one that closes it before the first byte: either way, at most
 /// one write is attempted). `Some(exit::FAILURE)` only for a genuine write error, not `BrokenPipe`; the
 /// caller must then return it instead of the exit code it was about to compute.
+#[allow(clippy::too_many_arguments)] // one parameter per field of `verify`'s own report (RFC 023 D-5
+// added `fidelity`, the eighth)
 fn render_verify(
     format: Format,
     checks: &[(&'static str, CheckOutcome)],
@@ -2682,6 +2684,7 @@ fn render_verify(
 
 /// The body of [`render_verify`], as a string — shared with [`verify_internal_report`], which writes it
 /// to stderr instead of stdout.
+#[allow(clippy::too_many_arguments)] // see `render_verify`, which forwards every one of these
 fn format_verify_report(
     format: Format,
     checks: &[(&'static str, CheckOutcome)],
