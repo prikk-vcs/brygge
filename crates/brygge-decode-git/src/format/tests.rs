@@ -5,8 +5,10 @@
 
 use std::io::Write as _;
 
-use super::{R_COMPAT, R_NOVALUE, R_OBJECTFORMAT, R_OBJECTSTORAGE, R_REFSTORAGE, R_UNKNOWN,
-            R_V1_UNDER_V0, R_VERSION, check, read};
+use super::{
+    R_COMPAT, R_NOVALUE, R_OBJECTFORMAT, R_OBJECTSTORAGE, R_REFSTORAGE, R_UNKNOWN, R_V1_UNDER_V0,
+    R_VERSION, check, read,
+};
 use crate::Error;
 use crate::floor;
 
@@ -45,9 +47,15 @@ fn assert_floor_refusal(config: &str, want_feature: &str) {
 
 #[test]
 fn noop_is_read_at_any_version() {
-    assert!(ok("[core]\n\trepositoryformatversion = 0\n[extensions]\n\tnoop = true\n"));
-    assert!(ok("[core]\n\trepositoryformatversion = 1\n[extensions]\n\tnoop = true\n"));
-    assert!(ok("[core]\n\trepositoryformatversion = 0\n[extensions]\n\tnoop\n"));
+    assert!(ok(
+        "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tnoop = true\n"
+    ));
+    assert!(ok(
+        "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tnoop = true\n"
+    ));
+    assert!(ok(
+        "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tnoop\n"
+    ));
 }
 
 #[test]
@@ -113,11 +121,7 @@ fn version_1_only_names_are_read_at_version_1() {
 fn version_1_only_names_are_refused_at_version_0() {
     for name in ["noop-v1", "relativeWorktrees", "submodulePathConfig"] {
         let config = format!("[core]\n\trepositoryformatversion = 0\n[extensions]\n\t{name} = x\n");
-        assert_unsupported(
-            &config,
-            &format!("extensions.{name} = x"),
-            R_V1_UNDER_V0,
-        );
+        assert_unsupported(&config, &format!("extensions.{name} = x"), R_V1_UNDER_V0);
     }
 }
 
@@ -346,9 +350,11 @@ fn one_then_zero_the_effective_version_is_zero() {
 
 #[test]
 fn promisor_pack_flag_alone_sets_promisor() {
-    assert!(check(Some(b"[core]\n\trepositoryformatversion = 0\n"), true)
-        .expect("ok")
-        .promisor);
+    assert!(
+        check(Some(b"[core]\n\trepositoryformatversion = 0\n"), true)
+            .expect("ok")
+            .promisor
+    );
 }
 
 #[test]

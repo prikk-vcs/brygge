@@ -34,8 +34,7 @@ const R_UNKNOWN: &str =
     "an extension this build does not know; refused rather than misread (Git refuses it too)";
 const R_NOVALUE: &str = "this extension needs a value, and has none; Git refuses it too";
 const R_OBJECTFORMAT: &str = "an object format Git does not define; refused rather than misread";
-const R_COMPAT: &str =
-    "an incomplete Git feature that Git documents as not for end users; refused rather than misread";
+const R_COMPAT: &str = "an incomplete Git feature that Git documents as not for end users; refused rather than misread";
 const R_REFSTORAGE: &str = "the refs are not stored where brygge reads them (refs/ and packed-refs). \
     Make a copy with `git clone --mirror --ref-format=files <repository> <copy>`, which rewrites no \
     commit, then decode the copy";
@@ -98,9 +97,12 @@ pub(crate) fn read(git_dir: &Path) -> Result<RepositoryFormat, Error> {
     let pack_dir = git_dir.join("objects").join("pack");
     let promisor_pack = std::fs::read_dir(&pack_dir)
         .map(|entries| {
-            entries
-                .flatten()
-                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "promisor"))
+            entries.flatten().any(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "promisor")
+            })
         })
         .unwrap_or(false);
 
@@ -305,9 +307,10 @@ fn check_one_extension(
             }
             match occurrence {
                 Occurrence::Implicit => Err(unsupported(extension_what(label, None), R_NOVALUE)),
-                Occurrence::Value(value) => {
-                    Err(unsupported(extension_what(label, Some(value.as_bstr())), R_COMPAT))
-                }
+                Occurrence::Value(value) => Err(unsupported(
+                    extension_what(label, Some(value.as_bstr())),
+                    R_COMPAT,
+                )),
             }
         }
         "refstorage" => check_files_only(label, version, occurrence, R_REFSTORAGE),
@@ -352,7 +355,10 @@ fn check_files_only(
             if value.as_bstr() == BStr::new(b"files") {
                 Ok(None)
             } else {
-                Err(unsupported(extension_what(label, Some(value.as_bstr())), reason))
+                Err(unsupported(
+                    extension_what(label, Some(value.as_bstr())),
+                    reason,
+                ))
             }
         }
     }

@@ -81,7 +81,8 @@ fn check_fn(bytes: &[u8]) -> Outcome {
 }
 
 #[test]
-fn checking_a_mutated_config_never_panics_and_always_refuses_once_the_unknown_extension_is_appended() {
+fn checking_a_mutated_config_never_panics_and_always_refuses_once_the_unknown_extension_is_appended()
+ {
     let fixtures = seeds();
     let seeds: Vec<Seed<'_>> = fixtures.iter().map(|f| Seed::generic(f)).collect();
     harness::run(
