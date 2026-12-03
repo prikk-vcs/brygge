@@ -64,13 +64,15 @@ RFC 017 (Extensibility) is done: Parts A and B in 0.6.0, Part C in 0.7.0, as des
 real size and shape: the shared tree, the ceilings re-expressed, the layout options) is done in 0.9.0.
 RFC 021 (Git submodules, carried as pinned references; contract 0.4.0's identity rule) is done in
 0.10.0. RFC 022 (Long runs: a clean stop by a silent watchdog, and progress on a terminal) is done in
-0.11.0. RFC 023 (Git LFS pointers, named) is done in 0.12.0. Per the lifecycle policy, **the folder an RFC lives in is the source of truth for its state**. This
+0.11.0. RFC 023 (Git LFS pointers, named) is done in 0.12.0. RFC 024 (Read what Git reads) is accepted for 0.13.0. Per the lifecycle policy, **the folder an RFC lives in is the source of truth for its state**. This
 table is the index the policy asks each project to keep, grouped by state as RFC 000 recommends. Update it
 in the same commit that moves an RFC between folders.
 
 ### Accepted
 
-None currently.
+| RFC | Scope | Handoff(s) |
+|---|---|---|
+| [024](accepted/024-read-what-git-reads.md) | Read what Git reads (0.13.0): Git's own repository format rule applied before reading; a format brygge does not read (reftable, refs or objects kept elsewhere, an unknown extension, a partial clone missing objects) refused by name, exit 20; no contract, artifact or floor change | `handoffs/024-read-what-git-reads/` |
 
 ### Done
 
