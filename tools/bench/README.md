@@ -754,6 +754,36 @@ binary; the table gives the median of three for each.
 **The worst adverse swing is eza's `verify` peak RSS at +4.9%, well under the 10% gate.** No figure moved by a
 multiple, the shape a real regression would show. **Judgment: no stop, no regression.**
 
+### The 0.12.0 cut (request 104)
+
+**The binaries, named by their own SHA-256, never a local rebuild for the previous release** (review 195's Q-1):
+- **0.11.0:** `c489f214eccadc6b2e423f8e15a49e8385733cb6b822dc357104796dcf958ff6`, `fixtures/previous-release/0.11.0/brygge`,
+  taken from the x86_64 Linux archive `sha256:c87f2bec…4613772`, which is attested (the bare binary has no
+  attestation of its own);
+- **0.12.0:** `501f3a39ed00573d34a179869f65c76ccf4f549a44833464ca44985950dfb05c`, this cut's own release build.
+
+The RFC 023 decoders' honesty output and `verify`'s own output changed this cycle, so the real corpus run is due
+(224 §3, 236 §3). **One 0.11.0 leg was discarded and redone in full** (review 234's rule: `uptime` before each run
+and after the leg's last; a reading of 16 or more marks the whole leg load-confounded) — the first attempt's run 2
+read 21.11 before it started; the redone leg's readings were 7.61, 4.39 and 3.49 before its three runs and 12.86
+after. The 0.12.0 leg's readings were 12.47, 7.91 and 6.24 before its three runs and 7.56 after — no leg
+confounded. Three runs per binary, back to back in one window; the table gives the median of three for each.
+
+| Release | Repository | Artifact size | Decode time (median) | Decode peak RSS (median) | `verify` time (median) | `verify` peak RSS (median) |
+|---|---|---:|---:|---:|---:|---:|
+| 0.11.0 | eza | 10,727,410 B | 1,171 ms | 105,304 KiB | 137 ms | 17,388 KiB |
+| 0.11.0 | fish-shell | 991,301,349 B | 48,063 ms | 431,688 KiB | 9,193 ms | 80,884 KiB |
+| 0.11.0 | tortoisehg-thg | 336,240,068 B | 66,923 ms | 256,684 KiB | 3,320 ms | 56,208 KiB |
+| 0.12.0 | eza | 10,727,410 B | 1,196 ms (+2.1%) | 105,356 KiB (+0.0%) | 144 ms (+5.1%) | 17,308 KiB (−0.5%) |
+| 0.12.0 | fish-shell | 991,301,349 B | 49,911 ms (+3.8%) | 433,904 KiB (+0.5%) | 9,345 ms (+1.7%) | 80,364 KiB (−0.6%) |
+| 0.12.0 | tortoisehg-thg | 336,240,068 B | 68,637 ms (+2.6%) | 257,752 KiB (+0.4%) | 3,419 ms (+3.0%) | 56,496 KiB (+0.5%) |
+
+**The worst adverse swing is eza's `verify` time at +5.1%, well under the 10% gate.** No figure moved by a
+multiple. **Judgment: no stop, no regression.**
+
+**slackmoji, 0.12.0 only, an unscored row** (0.11.0 states nothing for this repository, which M0 picked for RFC
+023): artifact 646,080 B, decode 62 ms / 12,096 KiB peak, `verify` 12 ms / 9,036 KiB peak.
+
 ## Result — Git target (RFC 019 D-8)
 
 One row per run: the real decode (and, where the handoff's §1 "Before encoding" step applies,

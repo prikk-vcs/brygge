@@ -8,6 +8,20 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-03
+
+**Nothing unsaid.** brygge now says plainly what it carried but did not read. A Git repository using Git LFS
+stores a short pointer in place of each large file. brygge has always carried that pointer exactly, as Git
+records it, but its reports counted it as preserved content. Every report now names the Git LFS pointers it
+carries, and says the files they name were not read, imported or verified. `verify` now says this too, and the
+same for submodules, so that `corresponds` is never read as covering them. The published pages (the README,
+each crate's page and the guides) were re-read against every release and corrected, and each decoder's table
+of refused shapes is now checked against the code. Artifacts are unchanged, and the IR contract stays 0.4.0.
+Two changes are breaking, for library users and machine-output consumers only. Install with `cargo install
+--locked brygge`, or download a binary from the GitHub release.
+
+The detailed changes that made up 0.12.0 follow.
+
 ### Added
 
 - Every report names the Git LFS pointers an import carries: `Git LFS pointers: P path(s) in the
@@ -20,6 +34,17 @@ Every handoff adds its own entry in its own commit.
 - `verify` now states, when the history holds them, the submodule and Git LFS pointer sentences that `decode` and
   `inspect` state, and in machine output the same versioned blocks. Since 0.10.0 it did not state the submodule
   sentence, so a reader of `corresponds` could take it to cover the submodules' own repositories.
+
+### Fixed
+
+- Published pages that had stopped being true are corrected:
+  - the README and the `brygge-decode-git` page listed submodules as refused (carried since 0.10.0);
+  - the `brygge` page described encoding as plugins only (`encode git` is built in since 0.8.0);
+  - the `brygge-ir` page and the book named contract 0.2.0 or 0.3.0 (0.4.0 since 0.10.0);
+  - the `brygge-decode-cvs` page omitted the `reconstruct-refs-trunk-collision` refusal (since 0.8.0).
+
+  Each decoder's table of refused shapes, in its crate page and in its guide, is now checked against the code
+  in CI.
 
 ### Breaking
 

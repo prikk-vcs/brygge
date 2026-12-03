@@ -14,6 +14,8 @@ named, not refused (review 227 §6, ruled in 228).
   added. The sidecar gains `encode_git.lfs_pointers.*`; 0.10.0 had added `encode_git.submodules.*` without a bump.
 - **D-2.5's "at most once" includes `version`:** a later line whose key is `version` is refused.
 
+**Done (2026-12-03): implemented in 0.12.0.**
+
 ## Summary
 
 - **The gap today:** a Git repository using Git LFS stores, for each large file, a short **pointer**. The pointer is

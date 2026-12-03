@@ -5,8 +5,7 @@ map: what brygge is, the state at handover, the invariants you must never regres
 lives, how to build and gate it, and the prioritized backlog. Everything it references is in this
 repository; nothing load-bearing lives only in someone's head.
 
-**Date of handover:** 2026-09-12. **Updated for the 0.11.0 release, 2026-12-01, and for 0.12.0's plan,
-2026-12-02.** **State:** brygge
+**Date of handover:** 2026-09-12. **Updated for the 0.12.0 release, 2026-12-03.** **State:** brygge
 **0.1.0 is released**: the decode → IR half for all four named sources, on IR contract **0.2.0**.
 **0.1.1** added Windows support and the release workflow (RFC 012), **0.2.0** bounds long Git and
 CVS histories (RFC 010), **0.3.0** reaches SVN delta dumps, Mercurial's hashed store paths and CVS branch
@@ -39,7 +38,11 @@ its temporary files and `encode git`'s partial repository on every death of the 
 signal and the out-of-memory killer, and says what was removed in one sentence; a stop no program can
 catch is named by the next run, never deleted; `decode`, writing the artifact, `encode git`'s import and
 check, `transform`'s check, and `verify --against-source`'s re-decode show a progress line on a terminal;
-`decode` notes each kind of loss once, as it is first met (threat model v0.16). All gates are green, and
+`decode` notes each kind of loss once, as it is first met (threat model v0.16). **0.12.0** names the Git
+LFS pointers an import carries in every report, `verify` included, and says the same for submodules,
+closing a 0.10.0 gap where `verify` stated neither; the published pages (the README, each crate's page
+and the guides) were re-read against every release and corrected, and each decoder's table of refused
+shapes is now checked against the code in CI (threat model v0.17). All gates are green, and
 CI enforces them on the declared MSRV. The
 encode → prikk half waits on prikk's import foundations (see §8).
 
@@ -298,8 +301,9 @@ the owner's machine twice. These rules exist so that it cannot happen again.
 `ROADMAP.md` is authoritative for scheduling, and `CHANGELOG.md` for what shipped. This section keeps only what is
 not built, and what would start it.
 
-**Next: 0.12.0, "Nothing unsaid"** (owner-accepted 2026-12-02): every report names the Git LFS pointers it carries
-(RFC 023), and every published statement is true, with checks that keep each floor table equal to the code.
+**0.12.0, "Nothing unsaid", is released** (2026-12-03): every report names the Git LFS pointers it carries
+(RFC 023), and every published statement was re-read, with checks that keep each floor table equal to the code.
+**Next: to be planned.**
 
 **Waiting on prikk:**
 1. **RFC 008, the prikk encoder** (Track B1). It starts when prikk's architect accepts prikk's import foundations
@@ -337,7 +341,7 @@ not built, and what would start it.
 - **SVN reads dumpfiles of every form** (fulltext, `--deltas`, `svnrdump`), and svndiff 1/2 are refused by name. **CVS reads a local repository**;
   `:pserver:` is refused.
 - **Git SHA-256 repositories are refused** until the Git dependency reads them.
-- The threat model is the living document, revisited every release (v0.3 for 0.1.0, v0.4 for 0.1.1, v0.5 for 0.2.0, v0.6 for 0.3.0, v0.7 for 0.3.1, v0.8 for 0.4.0, v0.9 for 0.5.0, v0.10 for 0.6.0, v0.11 for 0.7.0, re-verified for 0.7.1, v0.12 for 0.8.0, v0.13 for 0.8.1, v0.14 for 0.9.0, v0.15 for 0.10.0, v0.16 for 0.11.0).
+- The threat model is the living document, revisited every release (v0.3 for 0.1.0, v0.4 for 0.1.1, v0.5 for 0.2.0, v0.6 for 0.3.0, v0.7 for 0.3.1, v0.8 for 0.4.0, v0.9 for 0.5.0, v0.10 for 0.6.0, v0.11 for 0.7.0, re-verified for 0.7.1, v0.12 for 0.8.0, v0.13 for 0.8.1, v0.14 for 0.9.0, v0.15 for 0.10.0, v0.16 for 0.11.0, v0.17 for 0.12.0).
 
 ---
 
