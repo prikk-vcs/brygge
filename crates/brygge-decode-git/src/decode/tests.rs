@@ -3053,3 +3053,102 @@ fn complete_promisor_repository_is_read() {
     let ir = decode(r.path(), &Options::default()).unwrap();
     assert!(!ir.atoms.is_empty());
 }
+
+/// Clones `source` with `git clone --bare --filter=<filter> file://<source>` into a fresh temp
+/// directory, returning that directory (the clone's own git dir, since it is bare). `source` must have
+/// `uploadpack.allowFilter true` set first (`TempRepo::set_config_file`), or the clone is refused by the
+/// source's own upload-pack.
+fn partial_clone(source: &TempRepo, filter: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dest = std::env::temp_dir().join(format!(
+        "brygge-git-partial-clone-{}-{n}",
+        std::process::id()
+    ));
+    let url = format!(
+        "file://{}",
+        source.path().to_str().unwrap().replace('\\', "/")
+    );
+    let out = Command::new("git")
+        .current_dir(std::env::temp_dir())
+        .args(["clone", "--bare", &format!("--filter={filter}"), &url])
+        .arg(&dest)
+        .output()
+        .expect("run git clone --filter");
+    assert!(
+        out.status.success(),
+        "git clone --filter={filter} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    dest
+}
+
+#[test]
+fn blobless_partial_clone_is_refused() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let source = TempRepo::new();
+    source.write("f.txt", "one\n");
+    source.commit_all("c1");
+    source.set_config_file("uploadpack.allowFilter", "true");
+
+    let dest = partial_clone(&source, "blob:none");
+    match decode(&dest, &Options::default()) {
+        Err(Error::UnsupportedFormat { what, reason }) => {
+            assert_eq!(what, "partial clone");
+            assert!(reason.contains("object"), "{reason}");
+        }
+        other => panic!("expected UnsupportedFormat, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dest);
+}
+
+#[test]
+fn treeless_partial_clone_is_refused() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let source = TempRepo::new();
+    source.write("f.txt", "one\n");
+    source.commit_all("c1");
+    source.set_config_file("uploadpack.allowFilter", "true");
+
+    let dest = partial_clone(&source, "tree:0");
+    match decode(&dest, &Options::default()) {
+        Err(Error::UnsupportedFormat { what, reason }) => {
+            assert_eq!(what, "partial clone");
+            assert!(reason.contains("object"), "{reason}");
+        }
+        other => panic!("expected UnsupportedFormat, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dest);
+}
+
+#[test]
+fn missing_object_without_promisor() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let r = TempRepo::new();
+    r.write("f.txt", "one\n");
+    r.commit_all("c1");
+    let blob_oid = r.git(&["rev-parse", "HEAD:f.txt"]);
+    let (dir2, rest) = blob_oid.split_at(2);
+    let loose_path = r.dir.join(".git").join("objects").join(dir2).join(rest);
+    assert!(
+        loose_path.is_file(),
+        "expected a loose object at {}; the blob may already be packed",
+        loose_path.display()
+    );
+    std::fs::remove_file(&loose_path).unwrap();
+
+    match decode(r.path(), &Options::default()) {
+        Err(Error::MissingObject { id }) => {
+            assert_eq!(id, blob_oid);
+        }
+        other => panic!("expected MissingObject, got {other:?}"),
+    }
+}

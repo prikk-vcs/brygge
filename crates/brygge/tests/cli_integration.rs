@@ -78,6 +78,25 @@ impl TempRepo {
         self.git(&["add", "-A"]);
         self.git(&["-c", "commit.gpgsign=false", "commit", "-q", "-m", msg]);
     }
+
+    /// Sets one key in the repository's own `config` file directly, with `git config -f <git dir>/config
+    /// <key> <value>` — never plain `git config` run inside the repository (RFC 024 handoff step 4: Git
+    /// refuses to run in a repository whose extensions it does not know, once one is set). Run with its
+    /// current directory outside the repository, so no repository discovery happens at all.
+    fn set_config_file(&self, key: &str, value: &str) {
+        let config = self.dir.join(".git").join("config");
+        let out = Command::new("git")
+            .current_dir(std::env::temp_dir())
+            .args(["config", "-f", config.to_str().unwrap(), key, value])
+            .output()
+            .expect("run git config -f");
+        assert!(
+            out.status.success(),
+            "git config -f {} {key} {value} failed: {}",
+            config.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 fn bin() -> &'static str {
@@ -789,4 +808,116 @@ fn spill_dir_disk_full_is_a_typed_error_with_no_artifact_and_no_leftover_temp() 
 #[cfg(target_os = "linux")]
 fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.display())
+}
+
+// --- RFC 024, the Git repository format gate (handoff step 4) ---------------------------------------
+
+#[test]
+fn decode_git_on_a_reftable_declaration_exits_20_with_the_exact_message() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let repo = TempRepo::new();
+    repo.commit("f.txt", "one\n", "c1");
+    repo.set_config_file("core.repositoryformatversion", "1");
+    repo.set_config_file("extensions.refStorage", "reftable");
+
+    let out = repo.dir.join("out.ir");
+    let output = Command::new(bin())
+        .args(["decode", "git"])
+        .arg(repo.path())
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .expect("run brygge decode");
+    assert_eq!(output.status.code(), Some(FLOOR_REFUSAL));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "unsupported Git repository format 'extensions.refStorage = reftable': the refs are not \
+             stored where brygge reads them (refs/ and packed-refs). Make a copy with `git clone \
+             --mirror --ref-format=files <repository> <copy>`, which rewrites no commit, then decode \
+             the copy"
+        ),
+        "{stderr}"
+    );
+    assert!(!out.exists());
+}
+
+#[test]
+fn verify_against_source_on_a_changed_ref_storage_path_cannot_be_checked() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let repo = TempRepo::new();
+    repo.commit("f.txt", "one\n", "c1");
+
+    let out = repo.dir.join("out.ir");
+    let decode_output = Command::new(bin())
+        .args(["decode", "git"])
+        .arg(repo.path())
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .expect("run brygge decode");
+    assert_eq!(decode_output.status.code(), Some(0));
+
+    // The config is changed only after the artifact above was built from the unchanged repository.
+    let other = TempRepo::new();
+    let other_git_dir = other.path().join(".git");
+    let url = format!(
+        "files://{}",
+        other_git_dir.to_str().unwrap().replace('\\', "/")
+    );
+    repo.set_config_file("core.repositoryformatversion", "1");
+    repo.set_config_file("extensions.refStorage", &url);
+
+    let verify_output = Command::new(bin())
+        .arg("verify")
+        .arg(&out)
+        .arg("--against-source")
+        .arg(repo.path())
+        .output()
+        .expect("run brygge verify --against-source");
+    let stdout = String::from_utf8_lossy(&verify_output.stdout);
+    assert!(
+        stdout.contains("against-source: could not be checked"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("corresponds"), "{stdout}");
+    // The exit code an incomplete `verify` gives today (commands.rs: "exit `1` if a requested
+    // comparison could not be checked at all and nothing that ran failed").
+    assert_eq!(verify_output.status.code(), Some(1));
+}
+
+#[test]
+fn decode_git_where_gix_open_fails_prints_cannot_open_git_repository_once() {
+    let dir = std::env::temp_dir().join(format!(
+        "brygge-cli-itest-not-a-repo-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A `config` file exists, but nothing else makes this a Git repository: `check_repository_shape`
+    // and the format gate both pass (there is no `.git` redirect, no borrowed objects, and the config
+    // is empty), so this reaches `gix::open_opts`, which then fails.
+    std::fs::write(dir.join("config"), b"").unwrap();
+
+    let out = dir.join("out.ir");
+    let output = Command::new(bin())
+        .args(["decode", "git"])
+        .arg(&dir)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .expect("run brygge decode");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("cannot open Git repository").count(),
+        1,
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
