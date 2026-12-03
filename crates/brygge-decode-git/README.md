@@ -69,6 +69,18 @@ the same concept in every decoder.
 | `non-utf8-commit-header-name` | a commit carrying an extra header whose name is not valid UTF-8 | none without rewriting the commit (in a **copy** of the repository); report the repository if it is genuine |
 | `sha256-object-format` | a repository with `extensions.objectFormat = sha256`; this build reads SHA-1 object stores only | convert to a SHA-1 repository, or wait for a release that reads SHA-256. There is no in-place conversion; for example, `git fast-export --all` from the repository into a new SHA-1 repository (`git init --object-format=sha1`, then `git fast-import`) works, and gives every commit a new SHA-1 id |
 
+This crate also refuses (exit `20` in the `brygge` CLI) a repository whose format it does not read. The message
+names the line in the repository's `config` that declares it:
+- **refs or objects stored elsewhere:** `extensions.refStorage` other than `files` (reftable refs, or refs kept at
+  another path), or `extensions.objectStorage` other than `files`. Make a copy with `git clone --mirror
+  --ref-format=files <repository> <copy>`, which rewrites no commit, then decode the copy;
+  `verify --against-source` against the original still holds.
+- **a partial clone missing an object its history needs** (a `--filter` clone): brygge fetches nothing. Decode a
+  full clone, made with `git clone --mirror <url>` and no `--filter`. A partial clone that holds every object is
+  read.
+- **an extension this build does not know,** a repository format version other than 0 or 1, a version-1
+  extension in a version-0 repository, or `extensions.compatObjectFormat`: refused rather than misread.
+
 **What it carries:** commits as atoms, tree differences as literal operations, commit ids and signatures
 opaquely, branches and tags, and a submodule as the path and commit it pins (since 0.10.0), and a Git LFS
 pointer as the pointer it is. The floor above is

@@ -309,8 +309,10 @@ not built, and what would start it.
    (prikk ROADMAP theme 17, unscheduled), and then comes before everything below.
 
 **Deferred, each with what would start it:**
-2. **Git SHA-256 repositories** (refused as `sha256-object-format`): Git 3.0 making SHA-256 the default for new
-   repositories, or a user asking.
+2. **Git SHA-256 and reftable repositories** (refused as `sha256-object-format`, and as an unsupported repository
+   format, RFC 024): Git 3.0 making them the defaults for new repositories, or a user asking. Git 3.0 also changes
+   the built-in defaults that `encode git`'s isolated `git init` takes; brygge's own check then refuses its result,
+   loudly, until this item is built.
 3. **The `gix` upgrade:** `gix` 0.91 needs Rust 1.95, and brygge's MSRV is 1.87. An advisory reaching code brygge
    uses, or item 2.
 4. **Merges from `svn:mergeinfo`:** deferred by the owner until a user asks (review 182).

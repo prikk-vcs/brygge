@@ -8,6 +8,28 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+### Security
+
+- A Git repository whose refs are kept at another path (`extensions.refStorage = files://<path>`) was read from
+  its own `refs/` directory, so brygge could import a history Git does not show, and `verify --against-source`
+  would report `corresponds`. brygge now applies Git's own repository format rule before reading, and refuses
+  such a repository by name (RFC 024).
+
+### Changed
+
+- A Git repository whose format brygge does not read is refused (exit `20`), naming the line of its `config`
+  that declares it, and saying what you can do: reftable refs, refs or objects kept elsewhere, an extension
+  brygge does not know, a format version other than 0 or 1, and `extensions.compatObjectFormat`. Each was an
+  internal error (exit `1`) or was read as if the declaration were absent. A sparse checkout's
+  `extensions.worktreeConfig`, and the other extensions that change nothing brygge reads, are read as before.
+- A partial clone missing an object its history needs is refused (exit `20`) by name, where the message was an
+  internal "could not be found". A missing object in any other repository is named as such (exit `1`).
+- The message when a Git repository cannot be opened no longer repeats "cannot open Git repository".
+
+### Added
+
+- `brygge_decode_git::Error::UnsupportedFormat` and `Error::MissingObject`.
+
 ## [0.12.0] — 2026-12-03
 
 **Nothing unsaid.** brygge now says plainly what it carried but did not read. A Git repository using Git LFS

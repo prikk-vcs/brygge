@@ -112,7 +112,8 @@ Each source has a user guide with the details, including what it refuses and wha
   verified against its id. Renames are *inferred* only with `--infer-renames`, and are then marked
   `derived`. A submodule is carried as the path and commit it pins; its own repository is not read. A Git
   LFS pointer is carried as the pointer; the file it names is not read. Replace refs, grafts and shallow
-  clones are among the shapes refused.
+  clones are among the shapes refused, and so is a repository format brygge does not read, such as
+  reftable refs or a partial clone missing objects.
 - **Mercurial** ([guide](docs/src/guide/hg.md)) — what the repository would publish (the changesets
   `hg clone` shares), every revision verified against its node. Renames and copies the source recorded
   come through as *stated*, not guessed. Subrepositories, largefiles, lfs and censored revisions are among

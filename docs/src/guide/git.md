@@ -133,6 +133,18 @@ brygge also refuses (exit `20`) a repository beyond its ceilings rather than exh
 - a tree nested more than 256 levels deep;
 - a chain of more than 32 tags.
 
+brygge also refuses (exit `20`) a repository whose format it does not read. The message names the line in the
+repository's `config` that declares it:
+- **refs or objects stored elsewhere:** `extensions.refStorage` other than `files` (reftable refs, or refs kept at
+  another path), or `extensions.objectStorage` other than `files`. Make a copy with `git clone --mirror
+  --ref-format=files <repository> <copy>`, which rewrites no commit, then decode the copy;
+  `verify --against-source` against the original still holds.
+- **a partial clone missing an object its history needs** (a `--filter` clone): brygge fetches nothing. Decode a
+  full clone, made with `git clone --mirror <url>` and no `--filter`. A partial clone that holds every object is
+  read.
+- **an extension this build does not know,** a repository format version other than 0 or 1, a version-1
+  extension in a version-0 repository, or `extensions.compatObjectFormat`: refused rather than misread.
+
 ## Checking an import
 
 - `brygge verify <artifact>` runs the honesty and consistency checks that need nothing but the artifact.
