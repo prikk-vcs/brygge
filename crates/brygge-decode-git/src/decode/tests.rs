@@ -125,6 +125,25 @@ impl TempRepo {
         self.git(&["update-index", "--force-remove", path]);
     }
 
+    /// Sets one key in the repository's own `config` file directly, with `git config -f <git dir>/config
+    /// <key> <value>` — never plain `git config` run inside the repository (RFC 024 handoff step 4: Git
+    /// refuses to run in a repository whose extensions it does not know, once one is set). Run with its
+    /// current directory outside the repository, so no repository discovery happens at all.
+    fn set_config_file(&self, key: &str, value: &str) {
+        let config = self.dir.join(".git").join("config");
+        let out = Command::new("git")
+            .current_dir(std::env::temp_dir())
+            .args(["config", "-f", config.to_str().unwrap(), key, value])
+            .output()
+            .expect("run git config -f");
+        assert!(
+            out.status.success(),
+            "git config -f {} {key} {value} failed: {}",
+            config.display(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     /// Writes `contents` to a throwaway file and hashes it into the object database
     /// (`git hash-object -w`), for a blob oid to feed [`Self::set_cacheinfo`] — never staged or
     /// committed as itself.
@@ -2857,4 +2876,180 @@ fn a_carry_extra_namespaces_prefix_without_a_trailing_slash_is_refused() {
         }
         other => panic!("expected Error::InvalidOptions, got {other:?}"),
     }
+}
+
+// --- RFC 024, the Git repository format gate (handoff step 4) ---------------------------------------
+//
+// Every config here is set with `git config -f <git dir>/config`, never plain `git config` inside the
+// repository (a repository whose extensions Git does not know refuses to run `git config` in it).
+
+#[test]
+fn ref_storage_path_is_refused() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    // 239 §2: a repository whose refs are declared to live somewhere else entirely.
+    let other = TempRepo::new();
+    let other_git_dir = other.path().join(".git");
+    let url = format!(
+        "files://{}",
+        other_git_dir.to_str().unwrap().replace('\\', "/")
+    );
+
+    let r = TempRepo::new();
+    r.write("f.txt", "one\n");
+    r.commit_all("c1");
+    r.set_config_file("core.repositoryformatversion", "1");
+    r.set_config_file("extensions.refStorage", &url);
+
+    match decode(r.path(), &Options::default()) {
+        Err(Error::UnsupportedFormat { what, .. }) => {
+            assert_eq!(what, format!("extensions.refStorage = {url}"));
+        }
+        other => panic!("expected UnsupportedFormat, got {other:?}"),
+    }
+}
+
+#[test]
+fn reftable_declaration_is_refused() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let r = TempRepo::new();
+    r.write("f.txt", "one\n");
+    r.commit_all("c1");
+    r.set_config_file("core.repositoryformatversion", "1");
+    r.set_config_file("extensions.refStorage", "reftable");
+
+    match decode(r.path(), &Options::default()) {
+        Err(Error::UnsupportedFormat { what, .. }) => {
+            assert_eq!(what, "extensions.refStorage = reftable");
+        }
+        other => panic!("expected UnsupportedFormat, got {other:?}"),
+    }
+}
+
+#[test]
+fn unknown_extension_v1_is_refused() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let r = TempRepo::new();
+    r.write("f.txt", "one\n");
+    r.commit_all("c1");
+    r.set_config_file("core.repositoryformatversion", "1");
+    r.set_config_file("extensions.bryggeTestUnknown", "true");
+
+    match decode(r.path(), &Options::default()) {
+        Err(Error::UnsupportedFormat { what, .. }) => {
+            assert_eq!(what, "extensions.bryggeTestUnknown = true");
+        }
+        other => panic!("expected UnsupportedFormat, got {other:?}"),
+    }
+}
+
+#[test]
+fn unknown_extension_v0_is_read() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let plain = TempRepo::new();
+    plain.write("f.txt", "one\n");
+    plain.commit_all("c1");
+    let without_extension =
+        brygge_ir::to_bytes(&decode(plain.path(), &Options::default()).unwrap());
+
+    let r = TempRepo::new();
+    r.write("f.txt", "one\n");
+    r.commit_all("c1");
+    r.set_config_file("extensions.bryggeTestUnknown", "true");
+    let with_extension = brygge_ir::to_bytes(&decode(r.path(), &Options::default()).unwrap());
+
+    assert_eq!(
+        without_extension, with_extension,
+        "an unknown extension at version 0 is read, not refused, and changes nothing"
+    );
+}
+
+#[test]
+fn v1_extension_under_v0_is_refused() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let r = TempRepo::new();
+    r.write("f.txt", "one\n");
+    r.commit_all("c1");
+    r.set_config_file("extensions.refStorage", "files");
+
+    match decode(r.path(), &Options::default()) {
+        Err(Error::UnsupportedFormat { what, .. }) => {
+            assert_eq!(what, "extensions.refStorage = files");
+        }
+        other => panic!("expected UnsupportedFormat, got {other:?}"),
+    }
+}
+
+#[test]
+fn version_2_is_refused() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let r = TempRepo::new();
+    r.write("f.txt", "one\n");
+    r.commit_all("c1");
+    r.set_config_file("core.repositoryformatversion", "2");
+
+    match decode(r.path(), &Options::default()) {
+        Err(Error::UnsupportedFormat { what, .. }) => {
+            assert_eq!(what, "core.repositoryFormatVersion = 2");
+        }
+        other => panic!("expected UnsupportedFormat, got {other:?}"),
+    }
+}
+
+#[test]
+fn worktree_config_is_read() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let plain = TempRepo::new();
+    plain.write("a/f.txt", "one\n");
+    plain.write("b/f.txt", "two\n");
+    plain.commit_all("c1");
+    let without_sparse_checkout =
+        brygge_ir::to_bytes(&decode(plain.path(), &Options::default()).unwrap());
+
+    let r = TempRepo::new();
+    r.write("a/f.txt", "one\n");
+    r.write("b/f.txt", "two\n");
+    r.commit_all("c1");
+    r.git(&["sparse-checkout", "set", "a"]);
+    let with_sparse_checkout = brygge_ir::to_bytes(&decode(r.path(), &Options::default()).unwrap());
+
+    assert_eq!(
+        without_sparse_checkout, with_sparse_checkout,
+        "`extensions.worktreeConfig` is read, not refused, and changes nothing"
+    );
+}
+
+#[test]
+fn complete_promisor_repository_is_read() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let r = TempRepo::new();
+    r.write("f.txt", "one\n");
+    r.commit_all("c1");
+    r.set_config_file("remote.origin.promisor", "true");
+
+    let ir = decode(r.path(), &Options::default()).unwrap();
+    assert!(!ir.atoms.is_empty());
 }
