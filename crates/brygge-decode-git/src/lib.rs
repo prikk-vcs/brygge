@@ -27,6 +27,7 @@
 
 mod decode;
 mod floor;
+mod format;
 mod open;
 mod options;
 
@@ -68,6 +69,19 @@ pub enum Error {
     /// An [`Options`] field was given a value that cannot mean anything — refused before the repository
     /// is even opened, rather than silently matching nothing (review 147/148, `carry_extra_namespaces`).
     InvalidOptions(String),
+    /// The repository declares a format this build does not read (RFC 024): refused rather than misread.
+    UnsupportedFormat {
+        /// The declaration, as the repository's `config` wrote it (e.g. `extensions.refStorage =
+        /// reftable`), or `partial clone`, or `config`.
+        what: String,
+        /// Why, and what the user can do.
+        reason: String,
+    },
+    /// An object the history needs is not in the repository (RFC 024 D-4).
+    MissingObject {
+        /// The missing object's id, in hex.
+        id: String,
+    },
 }
 
 impl std::fmt::Display for Error {
@@ -86,6 +100,14 @@ impl std::fmt::Display for Error {
             }
             Self::Ir(e) => write!(f, "IR assembly failed: {e}"),
             Self::InvalidOptions(m) => write!(f, "invalid options: {m}"),
+            Self::UnsupportedFormat { what, reason } => {
+                write!(f, "unsupported Git repository format '{what}': {reason}")
+            }
+            Self::MissingObject { id } => write!(
+                f,
+                "the repository is missing object {id}, which its history needs: it is incomplete or \
+                 damaged (`git fsck` names what is missing)"
+            ),
         }
     }
 }

@@ -104,6 +104,7 @@ name = "brygge-decode-git"
 version = "0.12.0"
 dependencies = [
  "brygge-ir",
+ "brygge-mutate",
  "gix",
 ]
 
