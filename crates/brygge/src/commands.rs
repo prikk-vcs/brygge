@@ -359,6 +359,10 @@ fn map_git_error(e: GitError) -> (i32, String) {
             exit::FLOOR_REFUSAL,
             format!("refused Git feature '{feature}' below the floor: {reason}"),
         ),
+        GitError::UnsupportedFormat { what, reason } => (
+            exit::FLOOR_REFUSAL,
+            format!("unsupported Git repository format '{what}': {reason}"),
+        ),
         GitError::ResourceLimit { what, ceiling } => {
             (exit::FLOOR_REFUSAL, resource_limit_message(&what, &ceiling))
         }

@@ -92,6 +92,14 @@ fn resource_limit(what: &str, ceiling: impl std::fmt::Display) -> Error {
     }
 }
 
+// RFC 024 D-4: `read_err`'s new typed signature (walking the error's `source()` chain for a gix
+// not-found variant, returning `Error::MissingObject`) is specified by
+// `rfcs/handoffs/024-read-what-git-reads/format-gate-handoff-v1.md` step 2, but one call site
+// (`scan_refs`'s reference-iteration item, `decode.rs`'s `platform.all()` loop) carries
+// `Box<dyn std::error::Error + Send + Sync + 'static>`, which does not itself implement
+// `std::error::Error` — so the handoff's exact signature does not compile for every call site. Filed as
+// `.git-exclude/review-requests/105-question-read-err-boxed-error.md`; `read_err` stays in its
+// pre-existing form, and no call site produces `Error::MissingObject` yet, until that is answered.
 fn read_err(e: impl std::fmt::Display) -> Error {
     Error::Read(e.to_string())
 }
@@ -183,6 +191,12 @@ pub fn decode_with_progress(
     decode_with(path, opts, &Limits::default(), storage, Some(sink))
 }
 
+/// RFC 024 D-4, verbatim: `decode_with`'s one site converting [`Error::MissingObject`] into
+/// [`Error::UnsupportedFormat`] for a promisor repository.
+const R_PARTIAL: &str = "object {id}, which the history needs, is not in this repository: it is a \
+    partial clone, whose promisor remote may omit objects, and brygge fetches nothing. Decode a full \
+    clone of the original repository, made with `git clone --mirror <url>` and no `--filter`";
+
 pub(crate) fn decode_with(
     path: &Path,
     opts: &Options,
@@ -197,11 +211,27 @@ pub(crate) fn decode_with(
             )));
         }
     }
-    let repo = open::open(path)?;
+    let open::Opened { repo, format } = open::open(path)?;
     open::check_repo_floor(&repo)?;
 
+    decode_with_opened(&repo, opts, limits, storage, progress).map_err(|e| match e {
+        Error::MissingObject { id } if format.promisor => Error::UnsupportedFormat {
+            what: "partial clone".to_string(),
+            reason: R_PARTIAL.replace("{id}", &id),
+        },
+        other => other,
+    })
+}
+
+fn decode_with_opened(
+    repo: &gix::Repository,
+    opts: &Options,
+    limits: &Limits,
+    storage: &Storage,
+    progress: Option<Sink>,
+) -> Result<Ir, Error> {
     let (refs, symbolic_ref_count, nested_tag_objects, tagger_time_counts) =
-        scan_refs(&repo, limits, opts)?;
+        scan_refs(repo, limits, opts)?;
 
     // CR-05: walk tips come only from carried refs (non-symbolic refs/heads/* and refs/tags/*,
     // a tag peeled to its commit). Compute this set first — before anything is read for atoms —
@@ -252,9 +282,9 @@ pub(crate) fn decode_with(
         .filter(|r| matches!(r.kind, ScannedKind::Dropped(_)))
         .filter_map(|r| r.commit)
         .collect();
-    let dropped_only_commits = count_dropped_only_commits(&repo, dropped_tips, carried_tips);
+    let dropped_only_commits = count_dropped_only_commits(repo, dropped_tips, carried_tips);
 
-    let parents = commit_parents(&repo, &set)?;
+    let parents = commit_parents(repo, &set)?;
     let order = parent_first_order(&set, &parents)?;
 
     // Repo fingerprint: the smallest root-commit id (content-stable → deterministic, RFC 004 D-2).
@@ -289,30 +319,30 @@ pub(crate) fn decode_with(
     }
     let mut sha_to_atom: HashMap<ObjectId, AtomId> = HashMap::new();
     // RFC 010 increment 5: know each root tree's uses up front, so a snapshot is dropped after its last one.
-    let mut snap_cache = SnapshotCache::new(count_snapshot_uses(&repo, &order, &parents));
+    let mut snap_cache = SnapshotCache::new(count_snapshot_uses(repo, &order, &parents));
     let mut time_counts = ParseCounts::default();
 
     // RFC 022 D-5a: the commit loop's own total is exact and already in hand (`order`, the parent-first
     // walk above) — no extra pass is needed to know it.
     let commit_total = u64::try_from(order.len()).unwrap_or(u64::MAX);
     for (commit_idx, id) in order.iter().enumerate() {
-        let commit = find_verified_object(&repo, *id)?
+        let commit = find_verified_object(repo, *id)?
             .try_into_commit()
             .map_err(read_err)?;
 
         let child_tree = commit.tree_id().map_err(read_err)?.detach();
-        let child_snap = snapshot(&repo, child_tree, *id, limits, &mut snap_cache)?;
+        let child_snap = snapshot(repo, child_tree, *id, limits, &mut snap_cache)?;
 
         let ps = parents.get(id).cloned().unwrap_or_default();
         let mut base_tree: Option<ObjectId> = None;
         let base_snap = match ps.first() {
             Some(p0) => {
-                let p_commit = find_verified_object(&repo, *p0)?
+                let p_commit = find_verified_object(repo, *p0)?
                     .try_into_commit()
                     .map_err(read_err)?;
                 let p_tree = p_commit.tree_id().map_err(read_err)?.detach();
                 base_tree = Some(p_tree);
-                snapshot(&repo, p_tree, *p0, limits, &mut snap_cache)?
+                snapshot(repo, p_tree, *p0, limits, &mut snap_cache)?
             }
             None => Snapshot::new(),
         };
@@ -322,7 +352,7 @@ pub(crate) fn decode_with(
             .filter_map(|p| sha_to_atom.get(p).copied())
             .collect();
         let (ops, copies) = diff_to_ops(
-            &repo,
+            repo,
             &base_snap,
             &child_snap,
             opts,
