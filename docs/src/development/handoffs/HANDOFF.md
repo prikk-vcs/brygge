@@ -40,7 +40,7 @@ catch is named by the next run, never deleted; `decode`, writing the artifact, `
 check, `transform`'s check, and `verify --against-source`'s re-decode show a progress line on a terminal;
 `decode` notes each kind of loss once, as it is first met (threat model v0.16). **0.12.0** names the Git
 LFS pointers an import carries in every report, `verify` included, and says the same for submodules,
-closing a 0.10.0 gap where `verify` stated neither; the published pages (the README, each crate's page
+closing a gap open since 0.10.0, where `verify` did not state the submodule sentence; the published pages (the README, each crate's page
 and the guides) were re-read against every release and corrected, and each decoder's table of refused
 shapes is now checked against the code in CI (threat model v0.17). All gates are green, and
 CI enforces them on the declared MSRV. The
@@ -137,8 +137,7 @@ module style (`foo.rs` + `foo/`, no `mod.rs`), tests as siblings (`#[cfg(test)] 
 | Decoder memory/time measurement | `tools/bench/README.md` |
 
 **The RFC set** (`rfcs/README.md` is authoritative): **in `done/`:** 000, the RFC lifecycle policy, and 001 to
-007, 009, 011 and 013 to 022, each implemented in the release its Done line names. **Accepted:** 010 bounded memory
-& streaming (increments 1, 3, 3b and 5 shipped; 2 and 4 deferred by measurement) · 012 release automation. **008 is reserved** for the
+007 and 009 to 023, each implemented in the release its Done line names. **Accepted:** none. **008 is reserved** for the
 Track-B prikk-encoder RFC; its design begins when prikk's import foundations exist (§8).
 
 ## 6. Governance and method (unchanged by the handover)
