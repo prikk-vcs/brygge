@@ -92,16 +92,52 @@ fn resource_limit(what: &str, ceiling: impl std::fmt::Display) -> Error {
     }
 }
 
-// RFC 024 D-4: `read_err`'s new typed signature (walking the error's `source()` chain for a gix
-// not-found variant, returning `Error::MissingObject`) is specified by
-// `rfcs/handoffs/024-read-what-git-reads/format-gate-handoff-v1.md` step 2, but one call site
-// (`scan_refs`'s reference-iteration item, `decode.rs`'s `platform.all()` loop) carries
-// `Box<dyn std::error::Error + Send + Sync + 'static>`, which does not itself implement
-// `std::error::Error` — so the handoff's exact signature does not compile for every call site. Filed as
-// `.git-exclude/review-requests/105-question-read-err-boxed-error.md`; `read_err` stays in its
-// pre-existing form, and no call site produces `Error::MissingObject` yet, until that is answered.
-fn read_err(e: impl std::fmt::Display) -> Error {
+/// RFC 024 D-4, per `.git-exclude/reviewed/242-answer-105-read-err-signature.md` (replacing the
+/// handoff's own `read_err` line, `format-gate-handoff-v1.md` line 178, since `scan_refs`'s
+/// reference-iteration item already arrives as `Box<dyn std::error::Error + Send + Sync + 'static>`,
+/// which does not itself implement `std::error::Error`): every call site maps its error through this one
+/// function, `scan_refs` included. `e.into()` puts a concrete error straight into the box (`std::From`'s
+/// blanket impl does not double-wrap it); an already-boxed error converts into itself. It then walks the
+/// boxed error's `source()` chain looking for one of gix-object's `find` module's own not-found variants
+/// (`existing::Error::NotFound`, `existing_object::Error::NotFound`, `existing_iter::Error::NotFound`,
+/// reached here via `gix::objs::find::{existing, existing_object, existing_iter}`) and, at the first one
+/// found, returns [`Error::MissingObject`] with that object's id — never by matching message text. Every
+/// other error becomes [`Error::Read`], with the same text a `Display` mapping always gave.
+fn read_err(e: impl Into<Box<dyn std::error::Error + Send + Sync + 'static>>) -> Error {
+    let e = e.into();
+    let mut link: Option<&(dyn std::error::Error + 'static)> = Some(&*e);
+    while let Some(err) = link {
+        if let Some(oid) = missing_object_id(err) {
+            return Error::MissingObject {
+                id: oid.to_string(),
+            };
+        }
+        link = err.source();
+    }
     Error::Read(e.to_string())
+}
+
+/// `err` downcast against every typed not-found-with-oid variant the decoder's call sites can produce
+/// (RFC 024 D-4): `repo.find_object` and `repo.find_header` can return `gix::objs::find::existing::Error`
+/// and, respectively, `existing_object`'s; `existing_iter`'s is included for the same family even though
+/// no current call site returns it, since a future one easily could.
+fn missing_object_id(err: &(dyn std::error::Error + 'static)) -> Option<ObjectId> {
+    if let Some(gix::objs::find::existing::Error::NotFound { oid }) =
+        err.downcast_ref::<gix::objs::find::existing::Error>()
+    {
+        return Some(*oid);
+    }
+    if let Some(gix::objs::find::existing_object::Error::NotFound { oid }) =
+        err.downcast_ref::<gix::objs::find::existing_object::Error>()
+    {
+        return Some(*oid);
+    }
+    if let Some(gix::objs::find::existing_iter::Error::NotFound { oid }) =
+        err.downcast_ref::<gix::objs::find::existing_iter::Error>()
+    {
+        return Some(*oid);
+    }
+    None
 }
 
 /// Look up `id` and verify its content actually hashes to it, before returning it (batch-2 handoff §1.1,
