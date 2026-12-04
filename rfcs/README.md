@@ -48,7 +48,7 @@ is written by the architect and reviewed/approved per `GOVERNANCE.md`.
 
 ## State
 
-**brygge 0.12.0 is released, Nothing unsaid (2026-12-03). Artifacts are still IR contract `0.4.0`; brygge
+**brygge 0.13.0 is released, Read what Git reads (2026-12-04). Artifacts are still IR contract `0.4.0`; brygge
 still reads contracts `0.2.0` and `0.3.0`.** Since 0.1.0 (2026-09-24), all four
 sources on the gradient
 decode into the IR (contract `0.2.0`, RFC 011; its artifacts are now written as contract `0.4.0`, RFC
@@ -64,15 +64,13 @@ RFC 017 (Extensibility) is done: Parts A and B in 0.6.0, Part C in 0.7.0, as des
 real size and shape: the shared tree, the ceilings re-expressed, the layout options) is done in 0.9.0.
 RFC 021 (Git submodules, carried as pinned references; contract 0.4.0's identity rule) is done in
 0.10.0. RFC 022 (Long runs: a clean stop by a silent watchdog, and progress on a terminal) is done in
-0.11.0. RFC 023 (Git LFS pointers, named) is done in 0.12.0. RFC 024 (Read what Git reads) is accepted for 0.13.0. Per the lifecycle policy, **the folder an RFC lives in is the source of truth for its state**. This
+0.11.0. RFC 023 (Git LFS pointers, named) is done in 0.12.0. RFC 024 (Read what Git reads) is done in 0.13.0. Per the lifecycle policy, **the folder an RFC lives in is the source of truth for its state**. This
 table is the index the policy asks each project to keep, grouped by state as RFC 000 recommends. Update it
 in the same commit that moves an RFC between folders.
 
 ### Accepted
 
-| RFC | Scope | Handoff(s) |
-|---|---|---|
-| [024](accepted/024-read-what-git-reads.md) | Read what Git reads (0.13.0): Git's own repository format rule applied before reading; a format brygge does not read (reftable, refs or objects kept elsewhere, an unknown extension, a partial clone missing objects) refused by name, exit 20; no contract, artifact or floor change | `handoffs/024-read-what-git-reads/` |
+None currently.
 
 ### Done
 
@@ -101,6 +99,7 @@ in the same commit that moves an RFC between folders.
 | [021](done/021-git-submodules.md) | Git submodules, carried as pinned references (0.10.0, contract 0.4.0): the Git floor's `submodule` item removed under conditions A and B; the submodules' own repositories never read; the identity rule (a contract may add fields, but never re-encode an existing one). Done in 0.10.0 | `handoffs/021-git-submodules/` |
 | [022](done/022-long-runs.md) | Long runs (0.11.0): progress on a terminal, and a clean stop (OP-02, OP-03), by a silent watchdog that removes what brygge made, with `std` only, no `unsafe` and no new dependency. Done in 0.11.0 | `handoffs/022-long-runs/` |
 | [023](done/023-git-lfs-pointers-named.md) | Git LFS pointers, named (0.12.0, "Nothing unsaid"): carried unchanged, and every report names them and says the files they name were not read, imported or verified; no contract, artifact or floor change. Done in 0.12.0 | `handoffs/023-git-lfs-pointers/` |
+| [024](done/024-read-what-git-reads.md) | Read what Git reads (0.13.0): Git's own repository format rule applied before reading; a format brygge does not read (reftable, refs or objects kept elsewhere, an unknown extension, a partial clone missing objects) refused by name, exit 20; no contract, artifact or floor change. Done in 0.13.0 | `handoffs/024-read-what-git-reads/` |
 
 ### Proposed
 

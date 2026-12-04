@@ -9,6 +9,8 @@ Proposed the same day by the architect.
   repository is a promisor repository. Otherwise it is returned as is, and its message is D-4's "incomplete or
   damaged" text, with exit 1.
 
+**Done (2026-12-04): implemented in 0.13.0.**
+
 **The owner's decisions it rests on** (2026-12-03, review 239 §5):
 - the theme ("Read what Git reads", this RFC alone, in 0.13.0);
 - **the class:** these refusals are "a format this build does not read", not floor items;

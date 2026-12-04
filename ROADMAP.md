@@ -7,8 +7,8 @@ design ids (e.g. `PR-4`, `IX-06`, `HO-1`, `INV-2`) refer to the design set in
 model). The governing upstream is prikk **RFC 113** (the import contract; accepted, owner-ruled
 2026-09-13).
 
-> **Status (2026-12-03): brygge 0.12.0 is released, Nothing unsaid** (RFC 023), after
-> 0.11.0 (Long runs, RFC 022), 0.10.0 (Git submodules, RFC 021), 0.9.0 (Subversion at real size and shape, RFC 020), 0.8.1 (a security
+> **Status (2026-12-04): brygge 0.13.0 is released, Read what Git reads** (RFC 024), after 0.12.0
+> (Nothing unsaid, RFC 023), 0.11.0 (Long runs, RFC 022), 0.10.0 (Git submodules, RFC 021), 0.9.0 (Subversion at real size and shape, RFC 020), 0.8.1 (a security
 > patch on 0.8.0, amplification bounds), 0.8.0 (Git as a target, RFC 019 and Amendment A), 0.7.1 (Rust
 > 1.100 and the AUR), 0.7.0 (Contract 0.3.0), 0.6.0 (Extensibility), 0.5.0 (Scale at real size), 0.4.0
 > (Hardening), 0.3.1 (Security), 0.3.0 (Source reach), 0.2.0 (Scale), 0.1.1 (Windows, and release
@@ -20,7 +20,8 @@ model). The governing upstream is prikk **RFC 113** (the import contract; accept
 > repository, and `encode git` writes it back; every report says so. A long `decode`, `encode git`,
 > `transform` or `verify --against-source` stops cleanly, leaving nothing behind, and reports progress
 > on a terminal. Every report names the Git LFS pointers it carries, and says the files they name were
-> not read. Next: **to be planned**. brygge is
+> not read. A Git repository is read only as Git itself would read it, or refused by name. Next: **to be
+> planned**. brygge is
 > in **v0 development**: breaking changes made to
 > improve or fix it are acceptable, and are stated in the release notes. Track B (encode → prikk):
 > **prikk decides, brygge informs proactively**. brygge sends its import requirements to prikk; the encoder
@@ -214,6 +215,7 @@ design (prikk RFC 113 §6).
 | **0.10.0** (**released 2026-11-27**) | **Git submodules** | RFC 021: a Git submodule is carried as a pinned reference (its path and the commit id it pins), never its own repository; contract 0.4.0 (an entry's content is a blob or a submodule); `encode git` writes it back; every report says the submodules' repositories were not read, imported or verified | RFC 021 accepted (2026-11-26); letter 008 to prikk sent before release; B1 still waiting on prikk | jq decodes, verifies against its source and encodes to Git with its submodule at the same path and commit; every other corpus entry the same history as 0.9.0; the threat model updated |
 | **0.11.0** (**released 2026-12-01**) | **Long runs: progress, and a clean stop** | RFC 022 (OP-02, OP-03): a stop removes what brygge made (its temporary artifact, `encode git`'s partial repository and its `git` child) and says so in one sentence; a stop no program can catch is named on the next run; progress on a terminal only, with the running honesty counts; `std` only, no `unsafe`, no new dependency | RFC 022 accepted (2026-11-28) | proved on Linux, macOS and Windows in CI before the rest is built; nothing left after a stop; every normal output, exit code and artifact unchanged |
 | **0.12.0** (**released 2026-12-03**) | **Nothing unsaid** | RFC 023: every report, `verify` included, names the Git LFS pointers an import carries and says the files they name were not read, imported or verified, as for submodules; no contract or artifact change. Batch B: every published page re-read and corrected, each decoder's table of refused shapes checked against the code in CI | RFC 023 accepted (2026-12-02); letter 009 to prikk authorized | every corpus artifact byte-identical to 0.11.0's; one public Git LFS repository decoded, verified against its source and encoded to Git; the threat model updated |
+| **0.13.0** (**released 2026-12-04**) | **Read what Git reads** | RFC 024: before reading a Git repository, brygge applies Git's own repository format rule, and reads what Git would read or refuses it by name (exit 20): refs or objects kept elsewhere (a security fix: a `refStorage` path gave a false `corresponds`), reftable, an unknown extension, a format version other than 0 or 1, a partial clone missing objects; no floor, contract or artifact change | theme, class and reftable ruled by the owner (2026-12-03); RFC 024 accepted (2026-12-03) | every corpus artifact byte-identical to 0.12.0's; review 239's six repositories refused by name, the refStorage-path one never `corresponds`; the threat model updated |
 | **B0** | **Requirements to prikk** | Letter 001: an importer's requirements and questions (no code) | RFC 011 accepted | **Done 2026-09-23:** sent and answered (see Track B0) |
 | **B1** | **prikk encoder** | RFC 008, conforming to prikk's import foundations | prikk's foundations accepted (see Track B) | Per RFC 008 |
 | **1.0.0** | — | The owner's decision alone. Its criteria are to be restated when 1.0 is discussed (the former "prikk proposal encoder (B0)" criterion was withdrawn with B0) | — | — |

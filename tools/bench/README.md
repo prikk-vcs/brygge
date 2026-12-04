@@ -784,6 +784,66 @@ multiple. **Judgment: no stop, no regression.**
 **slackmoji, 0.12.0 only, an unscored row** (0.11.0 states nothing for this repository, which M0 picked for RFC
 023): artifact 646,080 B, decode 62 ms / 12,096 KiB peak, `verify` 12 ms / 9,036 KiB peak.
 
+### The 0.13.0 cut (request 106)
+
+**The binaries, named by their own SHA-256, never a local rebuild for the previous release** (review 195's Q-1):
+- **0.12.0:** `c14584a83306f8e7d5677c74050facc3b4f26e46ed9b1b69f0948426564ea4c6`, `fixtures/previous-release/0.12.0/brygge`,
+  taken from the x86_64 Linux archive `sha256:be14e199…b935d5e56c`, which is attested (the bare binary has no
+  attestation of its own);
+- **0.13.0:** `38c3cf30c5872b13f090c6b59154fd7719c39b2d3ce502db91c5c14dba795656`, this cut's own release build.
+
+Only the Git decoder's `format.rs` changed this cycle (RFC 024, batch G), so the real corpus run is due (review
+246 §3). **Two attempts were discarded for load** (review 246/247's sharpened rule: a reading of 16 or more on
+either leg marks the whole comparison load-confounded, and both legs are redone together):
+
+| Attempt | Leg | Reading | Value |
+|---|---|---|---:|
+| 1st (discarded) | 0.12.0 | before run 1 | 15.34 |
+| 1st (discarded) | 0.12.0 | before run 2 | 13.01 |
+| 1st (discarded) | 0.12.0 | before run 3 | 13.43 |
+| 1st (discarded) | 0.12.0 | after run 3 | 13.84 |
+| 1st (discarded) | 0.13.0 | before run 1 | 12.87 |
+| 1st (discarded) | 0.13.0 | before run 2 | 14.19 |
+| 1st (discarded) | 0.13.0 | before run 3 | 10.21 |
+| 1st (discarded) | 0.13.0 | after run 3 | **20.89** |
+| 2nd (discarded) | 0.12.0 | before run 1 | 11.90 |
+| 2nd (discarded) | 0.12.0 | before run 2 | 13.59 |
+| 2nd (discarded) | 0.12.0 | before run 3 | 10.55 |
+| 2nd (discarded) | 0.12.0 | after run 3 | **16.92** |
+| 2nd (discarded) | 0.13.0 | before run 1 | 16.92 |
+| 2nd (discarded) | 0.13.0 | before run 2 | 11.39 |
+| 2nd (discarded) | 0.13.0 | before run 3 | 9.46 |
+| 2nd (discarded) | 0.13.0 | after run 3 | 15.93 |
+| 3rd (clean) | 0.12.0 | before run 1 | 13.57 |
+| 3rd (clean) | 0.12.0 | before run 2 | 11.79 |
+| 3rd (clean) | 0.12.0 | before run 3 | 14.24 |
+| 3rd (clean) | 0.12.0 | after run 3 | 8.46 |
+| 3rd (clean) | 0.13.0 | before run 1 | 8.46 |
+| 3rd (clean) | 0.13.0 | before run 2 | 5.70 |
+| 3rd (clean) | 0.13.0 | before run 3 | 10.78 |
+| 3rd (clean) | 0.13.0 | after run 3 | 4.70 |
+
+No reading in the third attempt reached 16; it stands.
+
+| Release | Repository | Artifact size | Decode time (median) | Decode peak RSS (median) | `verify` time (median) | `verify` peak RSS (median) |
+|---|---|---:|---:|---:|---:|---:|
+| 0.12.0 | eza | 10,727,410 B | 1,209 ms | 105,932 KiB | 143 ms | 17,012 KiB |
+| 0.12.0 | fish-shell | 991,301,349 B | 50,830 ms | 436,908 KiB | 9,543 ms | 80,572 KiB |
+| 0.12.0 | tortoisehg-thg | 336,240,068 B | 72,278 ms | 257,684 KiB | 3,545 ms | 56,132 KiB |
+| 0.13.0 | eza | 10,727,410 B | 1,197 ms (−1.0%) | 106,928 KiB (+0.9%) | 145 ms (+1.4%) | 17,204 KiB (+1.1%) |
+| 0.13.0 | fish-shell | 991,301,349 B | 49,725 ms (−2.2%) | 436,524 KiB (−0.1%) | 9,327 ms (−2.3%) | 80,828 KiB (+0.3%) |
+| 0.13.0 | tortoisehg-thg | 336,240,069 B | 67,644 ms (−6.4%) | 257,220 KiB (−0.2%) | 3,401 ms (−4.1%) | 56,396 KiB (+0.5%) |
+
+**tortoisehg-thg's artifact grows by exactly 1 byte** (336,240,068 → 336,240,069): the same version-stamp effect
+review 247 names for Git (`provenance.brygge_version`/`decoder_version`, stamped from the producing binary's own
+crate version), here cascading through the Hg artifact's own DEFLATE framing by one byte rather than zero.
+
+**The worst adverse swing is eza's `verify` time at +1.4%, well under the 10% gate.** No figure moved by a
+multiple.
+
+**slackmoji, 0.13.0 only, an unscored row:** artifact 646,080 B, decode 54 ms / 12,452 KiB peak, `verify` 10 ms /
+8,932 KiB peak.
+
 ## Result — Git target (RFC 019 D-8)
 
 One row per run: the real decode (and, where the handoff's §1 "Before encoding" step applies,

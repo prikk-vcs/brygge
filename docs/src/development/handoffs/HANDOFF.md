@@ -5,7 +5,7 @@ map: what brygge is, the state at handover, the invariants you must never regres
 lives, how to build and gate it, and the prioritized backlog. Everything it references is in this
 repository; nothing load-bearing lives only in someone's head.
 
-**Date of handover:** 2026-09-12. **Updated for the 0.12.0 release, 2026-12-03.** **State:** brygge
+**Date of handover:** 2026-09-12. **Updated for the 0.13.0 release, 2026-12-04.** **State:** brygge
 **0.1.0 is released**: the decode → IR half for all four named sources, on IR contract **0.2.0**.
 **0.1.1** added Windows support and the release workflow (RFC 012), **0.2.0** bounds long Git and
 CVS histories (RFC 010), **0.3.0** reaches SVN delta dumps, Mercurial's hashed store paths and CVS branch
@@ -42,8 +42,12 @@ check, `transform`'s check, and `verify --against-source`'s re-decode show a pro
 LFS pointers an import carries in every report, `verify` included, and says the same for submodules,
 closing a gap open since 0.10.0, where `verify` did not state the submodule sentence; the published pages (the README, each crate's page
 and the guides) were re-read against every release and corrected, and each decoder's table of refused
-shapes is now checked against the code in CI (threat model v0.17). All gates are green, and
-CI enforces them on the declared MSRV. The
+shapes is now checked against the code in CI (threat model v0.17). **0.13.0** applies Git's own
+repository format rule before reading a Git repository: it reads what Git would read, or refuses it by
+name (exit 20) — refs or objects kept elsewhere (a security fix: a `refStorage` path gave a false
+`corresponds`), reftable, an unknown extension, a format version other than 0 or 1, and a partial clone
+missing objects, each formerly an internal error or read as if absent (threat model v0.18). All gates are
+green, and CI enforces them on the declared MSRV. The
 encode → prikk half waits on prikk's import foundations (see §8).
 
 ---
@@ -137,7 +141,7 @@ module style (`foo.rs` + `foo/`, no `mod.rs`), tests as siblings (`#[cfg(test)] 
 | Decoder memory/time measurement | `tools/bench/README.md` |
 
 **The RFC set** (`rfcs/README.md` is authoritative): **in `done/`:** 000, the RFC lifecycle policy, and 001 to
-007 and 009 to 023, each implemented in the release its Done line names. **Accepted:** none. **008 is reserved** for the
+007 and 009 to 024, each implemented in the release its Done line names. **Accepted:** none. **008 is reserved** for the
 Track-B prikk-encoder RFC; its design begins when prikk's import foundations exist (§8).
 
 ## 6. Governance and method (unchanged by the handover)
@@ -300,9 +304,8 @@ the owner's machine twice. These rules exist so that it cannot happen again.
 `ROADMAP.md` is authoritative for scheduling, and `CHANGELOG.md` for what shipped. This section keeps only what is
 not built, and what would start it.
 
-**0.12.0, "Nothing unsaid", is released** (2026-12-03): every report names the Git LFS pointers it carries
-(RFC 023), and every published statement was re-read, with checks that keep each floor table equal to the code.
-**Next: to be planned.**
+**0.13.0, "Read what Git reads", is released** (2026-12-04): brygge applies Git's own repository format rule before
+reading, and reads what Git would read or refuses it by name (RFC 024). **Next: to be planned.**
 
 **Waiting on prikk:**
 1. **RFC 008, the prikk encoder** (Track B1). It starts when prikk's architect accepts prikk's import foundations
@@ -342,7 +345,7 @@ not built, and what would start it.
 - **SVN reads dumpfiles of every form** (fulltext, `--deltas`, `svnrdump`), and svndiff 1/2 are refused by name. **CVS reads a local repository**;
   `:pserver:` is refused.
 - **Git SHA-256 repositories are refused** until the Git dependency reads them.
-- The threat model is the living document, revisited every release (v0.3 for 0.1.0, v0.4 for 0.1.1, v0.5 for 0.2.0, v0.6 for 0.3.0, v0.7 for 0.3.1, v0.8 for 0.4.0, v0.9 for 0.5.0, v0.10 for 0.6.0, v0.11 for 0.7.0, re-verified for 0.7.1, v0.12 for 0.8.0, v0.13 for 0.8.1, v0.14 for 0.9.0, v0.15 for 0.10.0, v0.16 for 0.11.0, v0.17 for 0.12.0).
+- The threat model is the living document, revisited every release (v0.3 for 0.1.0, v0.4 for 0.1.1, v0.5 for 0.2.0, v0.6 for 0.3.0, v0.7 for 0.3.1, v0.8 for 0.4.0, v0.9 for 0.5.0, v0.10 for 0.6.0, v0.11 for 0.7.0, re-verified for 0.7.1, v0.12 for 0.8.0, v0.13 for 0.8.1, v0.14 for 0.9.0, v0.15 for 0.10.0, v0.16 for 0.11.0, v0.17 for 0.12.0, v0.18 for 0.13.0).
 
 ---
 

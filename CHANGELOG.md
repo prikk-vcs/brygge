@@ -8,6 +8,20 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-04
+
+**Read what Git reads.** brygge now reads a Git repository only as Git itself would, or refuses it by name. A
+Git repository can declare in its `config` that its refs are kept at another path. brygge read the repository's
+own `refs/` instead, so it could import a history Git does not show, and `verify --against-source` would report
+`corresponds`. This is fixed, and stated under Security. brygge now applies Git's own repository format rule
+before it reads anything: reftable refs, refs or objects kept elsewhere, an extension brygge does not know, and a
+partial clone missing objects are each refused (exit `20`), with what you can do. Before, each was an internal
+error or was read as if the declaration were absent. Sparse checkouts, and the other extensions that change
+nothing brygge reads, are read as before. Artifacts are unchanged, and the IR contract stays 0.4.0. Install with
+`cargo install --locked brygge`, or download a binary from the GitHub release.
+
+The detailed changes that made up 0.13.0 follow.
+
 ### Security
 
 - A Git repository whose refs are kept at another path (`extensions.refStorage = files://<path>`) was read from
