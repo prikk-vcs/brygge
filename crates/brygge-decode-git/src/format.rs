@@ -118,81 +118,154 @@ pub(crate) fn check(config: Option<&[u8]>, promisor_pack: bool) -> Result<Reposi
         });
     };
 
-    let meta = gix::config::file::Metadata::from(gix::config::Source::Local);
-    let options = gix::config::file::init::Options::default();
-    let file = gix::config::File::from_bytes_no_includes(bytes, meta, options)
+    let events = gix::config::parse::Events::from_bytes(bytes, None)
         .map_err(|e| unsupported("config".to_string(), &parse_reason(&e)))?;
+    let occurrences = collect_occurrences(&events);
 
-    let version = effective_version(&file)?;
-    let partial_clone_read = check_extensions(&file, version)?;
-    let promisor = promisor_pack || partial_clone_read || remote_declares_promisor(&file);
+    let version = effective_version(&occurrences)?;
+    let partial_clone_read = check_extensions(&occurrences, version)?;
+    let promisor = promisor_pack || partial_clone_read || remote_declares_promisor(&occurrences);
 
     Ok(RepositoryFormat { promisor })
 }
 
-fn parse_reason(e: &gix::config::file::init::Error) -> String {
+fn parse_reason(e: &gix::config::parse::Error) -> String {
     format!("{R_PARSE_REASON_PREFIX}{e}{R_PARSE_REASON_SUFFIX}")
 }
 
-/// One occurrence of a key: either it has a value (which gix-config's parser gives as an empty string
-/// when the occurrence is genuinely implicit and this is not its last occurrence, since there is then no
-/// way to tell the two apart through the public API), or — for the occurrence [`last_occurrence_is_implicit`]
-/// identifies — it has no `=` at all.
-enum Occurrence {
+/// One occurrence of a key: either it has a value (normalized as gix-config's own `values()` would —
+/// quotes removed, escapes resolved), or it has no `=` at all.
+enum OccurrenceValue {
     Value(BString),
     Implicit,
 }
 
-/// Every occurrence of `key` in `body`, in file order. gix-config's own events give an implicit
-/// occurrence (no `=`) the same empty `Value` event as an explicit `key =`; its `value_implicit` tells
-/// us only whether the *last* occurrence was implicit, so that is the one occurrence this can mark;
-/// every real test and seed here has at most one occurrence per key per section, so this is exact where
-/// it is exercised.
-fn occurrences(body: &gix::config::file::section::BodyRef<'_>, key: &str) -> Vec<Occurrence> {
-    let values = body.values(key);
-    let len = values.len();
-    let last_is_implicit = matches!(body.value_implicit(key), Some(None));
-    values
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| {
-            if last_is_implicit && i + 1 == len {
-                Occurrence::Implicit
-            } else {
-                Occurrence::Value(v)
+impl OccurrenceValue {
+    fn value(&self) -> Option<&BStr> {
+        match self {
+            OccurrenceValue::Implicit => None,
+            OccurrenceValue::Value(v) => Some(v.as_bstr()),
+        }
+    }
+}
+
+/// One occurrence of a key, in the section it was found in (review 243 R-1: this walks the parser's own
+/// event stream directly, rather than `gix::config::File`'s higher-level view, which groups occurrences
+/// by key — losing true file order when keys interleave — and can only tell an implicit occurrence from
+/// a valued one for a key's *last* occurrence).
+struct Occurrence<'a> {
+    section_name: &'a BStr,
+    subsection_name: Option<&'a BStr>,
+    key: &'a BStr,
+    value: OccurrenceValue,
+}
+
+/// Every key/value occurrence in `events`, across every section, in true file order (RFC 024 D-1/D-2).
+///
+/// A key starts at `SectionValueName` and ends at the next `SectionValueName` or the section's end.
+/// `KeyValueSeparator` marks that it has an `=`; without one, it is implicit and the parser's own fake
+/// empty `Value` event for it is ignored. With one, `Value`/`ValueNotDone`/`ValueDone` pieces are joined
+/// in order (a continued value's intervening `Newline` carries no bytes of its own), then normalized with
+/// [`gix::config::value::normalize`] — the same normalization `File::values()` applies, so a quoted value
+/// reads as Git reads it.
+fn collect_occurrences(events: &gix::config::parse::Events) -> Vec<Occurrence<'_>> {
+    let mut out = Vec::new();
+    for section in events.sections() {
+        let gix::config::parse::EventRef::SectionHeader {
+            name: section_name,
+            subsection_name,
+            ..
+        } = section.header()
+        else {
+            unreachable!("a section's header event is always SectionHeader");
+        };
+
+        let mut key: Option<&BStr> = None;
+        let mut has_separator = false;
+        let mut pieces: Vec<u8> = Vec::new();
+
+        for event in section.body() {
+            match event {
+                gix::config::parse::EventRef::SectionValueName(k) => {
+                    if let Some(k) = key.take() {
+                        out.push(Occurrence {
+                            section_name,
+                            subsection_name,
+                            key: k,
+                            value: finish_occurrence(has_separator, &pieces),
+                        });
+                    }
+                    key = Some(k);
+                    has_separator = false;
+                    pieces.clear();
+                }
+                gix::config::parse::EventRef::KeyValueSeparator => has_separator = true,
+                gix::config::parse::EventRef::Value(v)
+                | gix::config::parse::EventRef::ValueNotDone(v)
+                | gix::config::parse::EventRef::ValueDone(v) => pieces.extend_from_slice(v),
+                _ => {}
             }
-        })
-        .collect()
+        }
+        if let Some(k) = key {
+            out.push(Occurrence {
+                section_name,
+                subsection_name,
+                key: k,
+                value: finish_occurrence(has_separator, &pieces),
+            });
+        }
+    }
+    out
+}
+
+fn finish_occurrence(has_separator: bool, pieces: &[u8]) -> OccurrenceValue {
+    if has_separator {
+        OccurrenceValue::Value(gix::config::value::normalize(pieces).into_owned())
+    } else {
+        OccurrenceValue::Implicit
+    }
+}
+
+/// `label` (as the file wrote it) and `full_name` (lowercased, `<subsection>.<key>` with a subsection,
+/// matching no known extension, as in Git) for one occurrence's key.
+fn names(key: &BStr, subsection_name: Option<&BStr>) -> (String, String) {
+    let lower_key = key.to_str_lossy().to_ascii_lowercase();
+    match subsection_name {
+        Some(s) => (
+            format!("{s}.{key}"),
+            format!("{}.{lower_key}", s.to_str_lossy().to_ascii_lowercase()),
+        ),
+        None => (key.to_string(), lower_key),
+    }
 }
 
 /// Every occurrence of `core.repositoryFormatVersion`, across every section named `core` with no
 /// subsection, in file order (RFC 024 D-1): each occurrence's value must be exactly `0` or `1`, and a
 /// key with no value is refused; the effective version is the last occurrence's, or 0 if there is none.
-fn effective_version(file: &gix::config::File) -> Result<u8, Error> {
+fn effective_version(occurrences: &[Occurrence<'_>]) -> Result<u8, Error> {
     let mut last_value: Option<BString> = None;
-    for section in file.sections() {
-        let header = section.header();
-        if !header.name().eq_ignore_ascii_case(b"core") || header.subsection_name().is_some() {
+    for occ in occurrences {
+        if !occ.section_name.eq_ignore_ascii_case(b"core") || occ.subsection_name.is_some() {
             continue;
         }
-        let body = section.body();
-        for occurrence in occurrences(&body, "repositoryformatversion") {
-            match occurrence {
-                Occurrence::Implicit => {
+        if !occ.key.eq_ignore_ascii_case(b"repositoryformatversion") {
+            continue;
+        }
+        match &occ.value {
+            OccurrenceValue::Implicit => {
+                return Err(unsupported(
+                    "core.repositoryFormatVersion".to_string(),
+                    R_VERSION,
+                ));
+            }
+            OccurrenceValue::Value(value) => {
+                if !is_version_0_or_1(value.trim()) {
                     return Err(unsupported(
-                        "core.repositoryFormatVersion".to_string(),
+                        format!("core.repositoryFormatVersion = {value}"),
                         R_VERSION,
                     ));
                 }
-                Occurrence::Value(value) => {
-                    if !is_version_0_or_1(value.trim()) {
-                        return Err(unsupported(
-                            format!("core.repositoryFormatVersion = {value}"),
-                            R_VERSION,
-                        ));
-                    }
-                    last_value = Some(value);
-                }
+                last_value = Some(value.clone());
             }
         }
     }
@@ -208,40 +281,17 @@ fn is_version_0_or_1(trimmed: &[u8]) -> bool {
 }
 
 /// Every extension occurrence, across every section named `extensions` (case-insensitive, with or
-/// without a subsection), in file order (RFC 024 D-2): the first refused occurrence returns. Returns
-/// whether `partialClone` was read (never refused), which feeds the promisor determination.
-fn check_extensions(file: &gix::config::File, version: u8) -> Result<bool, Error> {
+/// without a subsection), in true file order (RFC 024 D-2): the first refused occurrence returns.
+/// Returns whether `partialClone` was read (never refused), which feeds the promisor determination.
+fn check_extensions(occurrences: &[Occurrence<'_>], version: u8) -> Result<bool, Error> {
     let mut partial_clone_read = false;
-    for section in file.sections() {
-        let header = section.header();
-        if !header.name().eq_ignore_ascii_case(b"extensions") {
+    for occ in occurrences {
+        if !occ.section_name.eq_ignore_ascii_case(b"extensions") {
             continue;
         }
-        let subsection = header.subsection_name();
-        let body = section.body();
-
-        let mut seen: Vec<String> = Vec::new();
-        for raw_key in body.value_names() {
-            let lower = raw_key.to_ascii_lowercase();
-            if seen.contains(&lower) {
-                continue;
-            }
-            seen.push(lower.clone());
-
-            let label = match subsection {
-                Some(s) => format!("{s}.{raw_key}"),
-                None => raw_key.clone(),
-            };
-            let full_name = match subsection {
-                Some(s) => format!("{}.{lower}", s.to_str_lossy().to_ascii_lowercase()),
-                None => lower.clone(),
-            };
-
-            for occurrence in occurrences(&body, &raw_key) {
-                if let Some(read) = check_one_extension(&full_name, &label, version, occurrence)? {
-                    partial_clone_read |= read;
-                }
-            }
+        let (label, full_name) = names(occ.key, occ.subsection_name);
+        if let Some(read) = check_one_extension(&full_name, &label, version, &occ.value)? {
+            partial_clone_read |= read;
         }
     }
     Ok(partial_clone_read)
@@ -254,18 +304,18 @@ fn check_one_extension(
     full_name: &str,
     label: &str,
     version: u8,
-    occurrence: Occurrence,
+    value: &OccurrenceValue,
 ) -> Result<Option<bool>, Error> {
     match full_name {
         "noop" | "preciousobjects" | "worktreeconfig" => Ok(None),
-        "partialclone" => match occurrence {
-            Occurrence::Implicit => Err(unsupported(extension_what(label, None), R_NOVALUE)),
-            Occurrence::Value(_) => Ok(Some(true)),
+        "partialclone" => match value {
+            OccurrenceValue::Implicit => Err(unsupported(extension_what(label, None), R_NOVALUE)),
+            OccurrenceValue::Value(_) => Ok(Some(true)),
         },
         "noop-v1" | "relativeworktrees" | "submodulepathconfig" => {
             if version == 0 {
                 return Err(unsupported(
-                    extension_what(label, occurrence.value()),
+                    extension_what(label, value.value()),
                     R_V1_UNDER_V0,
                 ));
             }
@@ -274,15 +324,15 @@ fn check_one_extension(
         "objectformat" => {
             if version == 0 {
                 return Err(unsupported(
-                    extension_what(label, occurrence.value()),
+                    extension_what(label, value.value()),
                     R_V1_UNDER_V0,
                 ));
             }
-            let value = match occurrence {
-                Occurrence::Implicit => {
+            let value = match value {
+                OccurrenceValue::Implicit => {
                     return Err(unsupported(extension_what(label, None), R_NOVALUE));
                 }
-                Occurrence::Value(v) => v,
+                OccurrenceValue::Value(v) => v,
             };
             if value.eq_ignore_ascii_case(b"sha1") {
                 return Ok(None);
@@ -301,37 +351,27 @@ fn check_one_extension(
         "compatobjectformat" => {
             if version == 0 {
                 return Err(unsupported(
-                    extension_what(label, occurrence.value()),
+                    extension_what(label, value.value()),
                     R_V1_UNDER_V0,
                 ));
             }
-            match occurrence {
-                Occurrence::Implicit => Err(unsupported(extension_what(label, None), R_NOVALUE)),
-                Occurrence::Value(value) => Err(unsupported(
-                    extension_what(label, Some(value.as_bstr())),
+            match value {
+                OccurrenceValue::Implicit => {
+                    Err(unsupported(extension_what(label, None), R_NOVALUE))
+                }
+                OccurrenceValue::Value(v) => Err(unsupported(
+                    extension_what(label, Some(v.as_bstr())),
                     R_COMPAT,
                 )),
             }
         }
-        "refstorage" => check_files_only(label, version, occurrence, R_REFSTORAGE),
-        "objectstorage" => check_files_only(label, version, occurrence, R_OBJECTSTORAGE),
+        "refstorage" => check_files_only(label, version, value, R_REFSTORAGE),
+        "objectstorage" => check_files_only(label, version, value, R_OBJECTSTORAGE),
         _ => {
             if version == 1 {
-                return Err(unsupported(
-                    extension_what(label, occurrence.value()),
-                    R_UNKNOWN,
-                ));
+                return Err(unsupported(extension_what(label, value.value()), R_UNKNOWN));
             }
             Ok(None)
-        }
-    }
-}
-
-impl Occurrence {
-    fn value(&self) -> Option<&BStr> {
-        match self {
-            Occurrence::Implicit => None,
-            Occurrence::Value(v) => Some(v.as_bstr()),
         }
     }
 }
@@ -340,23 +380,23 @@ impl Occurrence {
 fn check_files_only(
     label: &str,
     version: u8,
-    occurrence: Occurrence,
+    value: &OccurrenceValue,
     reason: &str,
 ) -> Result<Option<bool>, Error> {
     if version == 0 {
         return Err(unsupported(
-            extension_what(label, occurrence.value()),
+            extension_what(label, value.value()),
             R_V1_UNDER_V0,
         ));
     }
-    match occurrence {
-        Occurrence::Implicit => Err(unsupported(extension_what(label, None), R_NOVALUE)),
-        Occurrence::Value(value) => {
-            if value.as_bstr() == BStr::new(b"files") {
+    match value {
+        OccurrenceValue::Implicit => Err(unsupported(extension_what(label, None), R_NOVALUE)),
+        OccurrenceValue::Value(v) => {
+            if v.as_bstr() == BStr::new(b"files") {
                 Ok(None)
             } else {
                 Err(unsupported(
-                    extension_what(label, Some(value.as_bstr())),
+                    extension_what(label, Some(v.as_bstr())),
                     reason,
                 ))
             }
@@ -367,22 +407,21 @@ fn check_files_only(
 /// RFC 024 D-4: any `remote "<name>"` section with a `promisor` key whose value gix-config reads as
 /// boolean true (a key with no value is true, as in Git; a non-boolean value is simply not true, never
 /// an error).
-fn remote_declares_promisor(file: &gix::config::File) -> bool {
-    for section in file.sections() {
-        let header = section.header();
-        if !header.name().eq_ignore_ascii_case(b"remote") || header.subsection_name().is_none() {
+fn remote_declares_promisor(occurrences: &[Occurrence<'_>]) -> bool {
+    for occ in occurrences {
+        if !occ.section_name.eq_ignore_ascii_case(b"remote") || occ.subsection_name.is_none() {
             continue;
         }
-        let body = section.body();
-        for occurrence in occurrences(&body, "promisor") {
-            let is_true = match occurrence {
-                Occurrence::Implicit => true,
-                Occurrence::Value(value) => gix::config::Boolean::try_from(value.as_bstr())
-                    .is_ok_and(gix::config::Boolean::is_true),
-            };
-            if is_true {
-                return true;
-            }
+        if !occ.key.eq_ignore_ascii_case(b"promisor") {
+            continue;
+        }
+        let is_true = match &occ.value {
+            OccurrenceValue::Implicit => true,
+            OccurrenceValue::Value(value) => gix::config::Boolean::try_from(value.as_bstr())
+                .is_ok_and(gix::config::Boolean::is_true),
+        };
+        if is_true {
+            return true;
         }
     }
     false

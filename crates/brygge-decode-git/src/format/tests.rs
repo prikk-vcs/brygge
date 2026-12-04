@@ -304,6 +304,78 @@ fn two_occurrences_reftable_then_files_are_refused() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Review 243 R-1: no value is judged per occurrence, and occurrences are judged in true file order.
+
+#[test]
+fn an_implicit_occurrence_then_a_valued_one_of_the_same_key_is_refused_by_the_first() {
+    assert_unsupported(
+        "[core]\n\trepositoryformatversion = 0\n[extensions]\n\tpartialClone\n\tpartialClone = origin\n",
+        "extensions.partialClone",
+        R_NOVALUE,
+    );
+}
+
+#[test]
+fn an_implicit_version_then_a_valued_one_is_refused_by_the_first() {
+    assert_unsupported(
+        "[core]\n\trepositoryformatversion\n\trepositoryformatversion = 0\n",
+        "core.repositoryFormatVersion",
+        R_VERSION,
+    );
+}
+
+#[test]
+fn an_unknown_key_between_two_refstorage_occurrences_is_named_first() {
+    assert_unsupported(
+        "[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = files\n\tbryggeX = 1\n\
+         \trefStorage = reftable\n",
+        "extensions.bryggeX = 1",
+        R_UNKNOWN,
+    );
+}
+
+#[test]
+fn a_quoted_ref_storage_value_is_read_at_version_1() {
+    assert!(ok(
+        "[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = \"files\"\n"
+    ));
+}
+
+#[test]
+fn a_line_continued_ref_storage_value_is_read_at_version_1() {
+    assert!(ok(
+        "[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = fi\\\nles\n"
+    ));
+}
+
+#[test]
+fn ref_storage_with_no_value_is_refused_at_version_1() {
+    assert_unsupported(
+        "[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage\n",
+        "extensions.refStorage",
+        R_NOVALUE,
+    );
+}
+
+#[test]
+fn object_storage_with_no_value_is_refused_at_version_1() {
+    assert_unsupported(
+        "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectStorage\n",
+        "extensions.objectStorage",
+        R_NOVALUE,
+    );
+}
+
+#[test]
+fn object_format_with_an_empty_value_is_refused_at_version_1() {
+    assert_unsupported(
+        "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectFormat =\n",
+        "extensions.objectFormat = ",
+        R_OBJECTFORMAT,
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
 // The version.
 
 #[test]

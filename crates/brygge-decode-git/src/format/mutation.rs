@@ -20,36 +20,57 @@ const TIME_BUDGET: Duration = Duration::from_secs(2);
 const UNKNOWN_V1_SUFFIX: &[u8] =
     b"\n\n[core]\n\trepositoryformatversion = 1\n[extensions]\n\tbryggeunknownextension = true\n";
 
-/// One seed per `D-2` table row, plus the real `config` files `git init`/`git clone` write for 239 §2's
-/// scenarios (reproduced here as literal text, since level 1 runs no `git` process).
+/// The real `config` files Git itself writes (review 243 R-1: the handoff's hand-written seed text is
+/// not what `git clone --filter` or `git init --ref-format=reftable` actually write, so these are the
+/// literal bytes of a plain `git init`, a `git sparse-checkout set` repository, and 239 §2's six
+/// scenarios, captured with Git 2.56.1 under the scratchpad and never committed to this repository. Any
+/// temporary path in them is replaced by `/tmp/x`.
 fn seeds() -> Vec<Vec<u8>> {
     vec![
         // a plain `git init` config (version 0, no extension).
         b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n"
             .to_vec(),
-        // `git init --object-format=sha256` / a version-1 repository with the always-honoured extensions.
-        b"[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectFormat = sha1\n\tworktreeConfig = true\n"
-            .to_vec(),
-        // 239 §2: refs kept at another path.
-        b"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = files:///another/repo/.git\n"
-            .to_vec(),
-        // 239 §2: reftable.
-        b"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = reftable\n".to_vec(),
-        // 239 §2: a partial clone (promisor remote).
-        b"[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = https://example/repo.git\n\
-          \tpromisor = true\n\tpartialclonefilter = blob:none\n"
-            .to_vec(),
-        // 239 §2: an unknown extension at version 0 (ignored) and version 1 (refused).
-        b"[core]\n\trepositoryformatversion = 0\n[extensions]\n\tsomeFutureThing = true\n".to_vec(),
-        b"[core]\n\trepositoryformatversion = 1\n[extensions]\n\tsomeFutureThing = true\n".to_vec(),
         // a sparse checkout's `worktreeConfig`, set by `git sparse-checkout set`.
-        b"[core]\n\trepositoryformatversion = 0\n\tworktree = /tmp/wt\n[extensions]\n\tworktreeConfig = true\n"
+        b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\
+          \tlogallrefupdates = true\n[user]\n\temail = t@t.t\n\tname = t\n[extensions]\n\
+          \tworktreeConfig = true\n"
+            .to_vec(),
+        // 239 §2: refs kept at another path (`git config extensions.refStorage files://<other>`).
+        b"[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = false\n\
+          \tlogallrefupdates = true\n[user]\n\temail = t@t.t\n\tname = t\n[extensions]\n\
+          \trefStorage = files:///tmp/x\n"
+            .to_vec(),
+        // 239 §2: reftable (`git init --ref-format=reftable`; Git writes `refstorage`, lowercased, and
+        // the `[extensions]` section before `[core]`).
+        b"[extensions]\n\trefstorage = reftable\n[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\
+          \tbare = false\n\tlogallrefupdates = true\n"
+            .to_vec(),
+        // 239 §2: a partial clone (`git clone --bare --filter=blob:none`, a promisor remote).
+        b"[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = true\n\
+          [remote \"origin\"]\n\turl = file:///tmp/x\n\tpromisor = true\n\tpartialclonefilter = blob:none\n"
+            .to_vec(),
+        // 239 §2: an unknown extension, at version 1 (`git config extensions.someFutureThing true`).
+        b"[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = false\n\
+          \tlogallrefupdates = true\n[extensions]\n\tsomeFutureThing = true\n"
+            .to_vec(),
+        // 239 §2: an invalid version (`git config core.repositoryformatversion 2`).
+        b"[core]\n\trepositoryformatversion = 2\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n"
+            .to_vec(),
+        // 239 §2: `extensions.objectStorage` (`git config extensions.objectStorage looseonly`).
+        b"[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = false\n\
+          \tlogallrefupdates = true\n[extensions]\n\tobjectStorage = looseonly\n"
+            .to_vec(),
+        // review 243 R-1: an implicit occurrence of a key, then a valued one of the same key.
+        b"[core]\n\trepositoryformatversion = 0\n[extensions]\n\tpartialClone\n\tpartialClone = origin\n"
+            .to_vec(),
+        b"[core]\n\trepositoryformatversion\n\trepositoryformatversion = 0\n".to_vec(),
+        // review 243 R-1: an unknown key between two occurrences of a known one, in file order.
+        b"[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefStorage = files\n\tbryggeX = 1\n\
+          \trefStorage = reftable\n"
             .to_vec(),
         // objectFormat = sha256, at version 1 (the floor refusal) and under version 0 (R-V1-UNDER-V0).
         b"[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectFormat = sha256\n".to_vec(),
         b"[core]\n\trepositoryformatversion = 0\n[extensions]\n\tobjectFormat = sha256\n".to_vec(),
-        // an invalid version.
-        b"[core]\n\trepositoryformatversion = 2\n".to_vec(),
         // a config gix-config cannot parse.
         b"[extensions".to_vec(),
         // an include, not followed.
