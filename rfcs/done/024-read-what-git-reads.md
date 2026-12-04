@@ -9,6 +9,11 @@ Proposed the same day by the architect.
   repository is a promisor repository. Otherwise it is returned as is, and its message is D-4's "incomplete or
   damaged" text, with exit 1.
 
+**Refinement at review (the architect, 2026-12-04, review 243):** D-3's parser is gix-config's event parser,
+`gix::config::parse::Events::from_bytes`, the one `File::from_bytes_no_includes` itself calls. The gate walks each key's
+events, so a key with no `=` is told from an empty value at every occurrence, not only the last, and every occurrence
+is judged in file order. No include is resolved, and D-3's other terms are unchanged.
+
 **Done (2026-12-04): implemented in 0.13.0.**
 
 **The owner's decisions it rests on** (2026-12-03, review 239 §5):
