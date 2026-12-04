@@ -833,14 +833,19 @@ fn decode_git_on_a_reftable_declaration_exits_20_with_the_exact_message() {
         .expect("run brygge decode");
     assert_eq!(output.status.code(), Some(FLOOR_REFUSAL));
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "{stderr}");
     assert!(
-        stderr.contains(
-            "unsupported Git repository format 'extensions.refStorage = reftable': the refs are not \
-             stored where brygge reads them (refs/ and packed-refs). Make a copy with `git clone \
-             --mirror --ref-format=files <repository> <copy>`, which rewrites no commit, then decode \
-             the copy"
-        ),
+        lines[0]
+            .starts_with("Git: content, history and messages are carried as the source recorded them."),
         "{stderr}"
+    );
+    assert_eq!(
+        lines[1],
+        "unsupported Git repository format 'extensions.refStorage = reftable': the refs are not \
+         stored where brygge reads them (refs/ and packed-refs). Make a copy with `git clone \
+         --mirror --ref-format=files <repository> <copy>`, which rewrites no commit, then decode \
+         the copy"
     );
     assert!(!out.exists());
 }
