@@ -836,8 +836,9 @@ fn decode_git_on_a_reftable_declaration_exits_20_with_the_exact_message() {
     let lines: Vec<&str> = stderr.lines().collect();
     assert_eq!(lines.len(), 2, "{stderr}");
     assert!(
-        lines[0]
-            .starts_with("Git: content, history and messages are carried as the source recorded them."),
+        lines[0].starts_with(
+            "Git: content, history and messages are carried as the source recorded them."
+        ),
         "{stderr}"
     );
     assert_eq!(
