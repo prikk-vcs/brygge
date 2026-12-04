@@ -137,8 +137,8 @@ brygge also refuses (exit `20`) a repository whose format it does not read. The 
 repository's `config` that declares it:
 - **refs or objects stored elsewhere:** `extensions.refStorage` other than `files` (reftable refs, or refs kept at
   another path), or `extensions.objectStorage` other than `files`. Make a copy with `git clone --mirror
-  --ref-format=files <repository> <copy>`, which rewrites no commit, then decode the copy;
-  `verify --against-source` against the original still holds.
+  --ref-format=files <repository> <copy>`, which rewrites no commit, then decode the copy; the copy holds
+  the original's commits, so `verify --against-source` against the copy checks the import against them.
 - **a partial clone missing an object its history needs** (a `--filter` clone): brygge fetches nothing. Decode a
   full clone, made with `git clone --mirror <url>` and no `--filter`. A partial clone that holds every object is
   read.
