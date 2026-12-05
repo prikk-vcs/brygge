@@ -394,6 +394,9 @@ impl<'a> Edit<'a> {
     /// transform record (`consumed` = the input's own digest) and the drops, rebuilds through
     /// [`IrBuilder`], and runs [`check`] on the result before returning it.
     ///
+    /// It holds every blob of the input, and every blob the edit added, in memory while it builds the result, so a
+    /// transform over a large repository needs memory for its whole content.
+    ///
     /// # Errors
     /// [`Error::Invariant`] if the result does not pass [`check`] (a bug in this function, never in the
     /// caller's own edits — every edit above only ever produces a difference `check` already accepts);
