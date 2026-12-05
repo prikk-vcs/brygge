@@ -129,6 +129,26 @@ impl IrBuilder {
         })
     }
 
+    /// Start a build that takes over `content`, an existing store, instead of an empty one (0.13.1): used by
+    /// [`Ir::restamped`], which changes no blob, so nothing is copied, read or re-hashed. Every blob already in
+    /// `content` stays where it is, in memory or in its spill file.
+    pub(crate) fn with_content(provenance: ImportProvenance, content: ContentStore) -> Self {
+        Self {
+            content,
+            atoms: Vec::new(),
+            known: BTreeSet::new(),
+            refs: Vec::new(),
+            provenance,
+            loss: LossBoundary::default(),
+            flags: Vec::new(),
+            transforms: Vec::new(),
+            max_ops: DEFAULT_MAX_IR_OPS,
+            total_ops: 0,
+            progress: None,
+            noted_losses: Vec::new(),
+        }
+    }
+
     /// Override [`DEFAULT_MAX_IR_OPS`] for a test, so the ceiling can be crossed without building an
     /// artifact anywhere near 200,000,000 operations (0.8.1).
     #[cfg(test)]

@@ -20,7 +20,8 @@ impl Ir {
     /// [`crate::status::Derivation`] whose `by` equals `provenance.decoder` (in every atom's, op's,
     /// copy's and ref's status, and through [`EpistemicStatus::Transformed`] priors), then rebuilds
     /// through [`IrBuilder`] so every id, parent list, copy source and ref target stays consistent
-    /// with the relabelled atoms.
+    /// with the relabelled atoms. It keeps this `Ir`'s own content store, reading and copying no blob,
+    /// since a restamp changes no content and a blob's id is its content's address.
     ///
     /// Never a way to relabel an artifact as something else's work: it changes only what a decoder
     /// itself would have stamped, nothing a decoder reads from the source. It is a no-op — byte for
@@ -46,13 +47,7 @@ impl Ir {
         new_provenance.brygge_version = brygge_version.to_string();
         new_provenance.decoder_version = decoder_version.to_string();
 
-        let mut builder = IrBuilder::new(new_provenance);
-        for id in content.ids() {
-            let bytes = content.get(id)?.ok_or_else(|| {
-                Error::Invariant(format!("blob {id} indexed in this Ir but not readable"))
-            })?;
-            builder.add_blob(bytes)?;
-        }
+        let mut builder = IrBuilder::with_content(new_provenance, content);
 
         let mut id_map: BTreeMap<AtomId, AtomId> = BTreeMap::new();
         for atom in atoms {
