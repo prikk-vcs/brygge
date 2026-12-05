@@ -458,6 +458,13 @@ impl ContentStore {
             }
         }
     }
+
+    /// Whether this store's backing is a spill file (0.13.1): for a test to confirm that a restamp, or
+    /// anything else that takes over an existing store, left a file-backed store file-backed.
+    #[cfg(test)]
+    pub(crate) fn is_file_backed(&self) -> bool {
+        matches!(self.backing, Backing::File { .. })
+    }
 }
 
 /// Two iterator shapes with one static type, so [`ContentStore::ids`] can return either backing's

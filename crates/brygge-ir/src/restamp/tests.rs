@@ -4,14 +4,15 @@
 
 use std::collections::BTreeMap;
 
-use crate::ImportProvenance;
+use super::{restamp_copy, restamp_op, restamp_status};
 use crate::artifact::{digest_of, from_bytes, to_bytes};
 use crate::builder::{AtomDraft, IrBuilder};
 use crate::model::{
-    ChangedPart, Content, CopyRecord, Ir, MetadataClaims, PathOp, RefKind, RefRecord,
-    SourceIdentity, SourceKind, Text, TransformRecord,
+    AtomId, ChangeAtom, ChangedPart, Content, CopyRecord, Ir, MetadataClaims, PathOp, RefKind,
+    RefRecord, SourceIdentity, SourceKind, Text, TransformRecord,
 };
 use crate::status::{Derivation, DerivationKind, EpistemicStatus};
+use crate::{ImportProvenance, Storage};
 
 const DECODER: &str = "brygge-decode-git";
 
@@ -57,7 +58,12 @@ fn derivation(version: &str) -> Derivation {
 /// ref. One `Derivation` has `by` set to something else entirely, to prove restamping leaves another
 /// decoder's work alone.
 fn fixture(v: &str) -> Ir {
-    let mut b = IrBuilder::new(provenance(v, v));
+    fixture_with_builder(IrBuilder::new(provenance(v, v)), v)
+}
+
+/// As [`fixture`], but built through a given, already-provenanced [`IrBuilder`] (0.13.1): lets a test
+/// build the same shape on a file-backed store, through [`IrBuilder::with_storage`].
+fn fixture_with_builder(mut b: IrBuilder, v: &str) -> Ir {
     b.add_transform(TransformRecord {
         name: "a-transform".into(),
         version: "1".into(),
@@ -230,4 +236,164 @@ fn restamping_the_same_ir_twice_to_different_versions_gives_different_bytes() {
     assert_ne!(to_bytes(&a), to_bytes(&b));
     // Sanity: the un-restamped original differs from both too.
     assert_ne!(to_bytes(&base), to_bytes(&a));
+}
+
+/// A scratch directory for a spill-backed [`fixture`] (0.13.1), removed by the caller when done.
+fn scratch_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "brygge-ir-restamp-test-{name}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// As [`fixture`], but spill-backed (0.13.1), through [`IrBuilder::with_storage`].
+fn spilled_fixture(v: &str, dir: &std::path::Path) -> Ir {
+    let b = IrBuilder::with_storage(provenance(v, v), &Storage::Spill(dir.to_path_buf())).unwrap();
+    fixture_with_builder(b, v)
+}
+
+/// The pre-0.13.1 implementation of [`super::Ir::restamped`], kept here as the reference this round's
+/// fix (`IrBuilder::with_content`) is checked against: rebuilds through an empty [`IrBuilder`] and
+/// copies every blob across one by one.
+fn restamped_by_copy(ir: Ir, brygge_version: &str, decoder_version: &str) -> Ir {
+    let Ir {
+        atoms,
+        refs,
+        provenance,
+        loss,
+        flags,
+        content,
+        transforms,
+    } = ir;
+
+    let decoder = provenance.decoder.clone();
+    let mut new_provenance = provenance;
+    new_provenance.brygge_version = brygge_version.to_string();
+    new_provenance.decoder_version = decoder_version.to_string();
+
+    let mut builder = IrBuilder::new(new_provenance);
+    for id in content.ids() {
+        let bytes = content
+            .get(id)
+            .unwrap()
+            .expect("blob indexed in this Ir but not readable");
+        builder.add_blob(bytes).unwrap();
+    }
+
+    let mut id_map: BTreeMap<AtomId, AtomId> = BTreeMap::new();
+    for atom in atoms {
+        let ChangeAtom {
+            id: old_id,
+            parents,
+            ops,
+            copies,
+            metadata,
+            source,
+            status,
+        } = atom;
+
+        let new_parents = parents
+            .iter()
+            .map(|p| *id_map.get(p).expect("parent already added"))
+            .collect::<Vec<_>>();
+        let new_ops = ops
+            .into_iter()
+            .map(|op| restamp_op(op, &decoder, decoder_version))
+            .collect();
+        let new_copies = copies
+            .into_iter()
+            .map(|copy| restamp_copy(copy, &id_map, &decoder, decoder_version).unwrap())
+            .collect::<Vec<_>>();
+        let new_status = restamp_status(status, &decoder, decoder_version);
+
+        let new_id = builder
+            .add_atom(AtomDraft {
+                parents: new_parents,
+                ops: new_ops,
+                copies: new_copies,
+                metadata,
+                source,
+                status: new_status,
+            })
+            .unwrap();
+        id_map.insert(old_id, new_id);
+    }
+
+    for r in refs {
+        let RefRecord {
+            name,
+            kind,
+            target,
+            status,
+            source,
+            annotation,
+        } = r;
+        let new_target = *id_map.get(&target).expect("ref target already added");
+        builder
+            .add_ref(RefRecord {
+                name,
+                kind,
+                target: new_target,
+                status: restamp_status(status, &decoder, decoder_version),
+                source,
+                annotation,
+            })
+            .unwrap();
+    }
+
+    builder.set_loss(loss);
+    for flag in flags {
+        builder.add_flag(flag);
+    }
+    for t in transforms {
+        builder.add_transform(t);
+    }
+
+    builder.finish().unwrap()
+}
+
+#[test]
+fn restamping_keeps_the_content_store_and_gives_the_same_ir_as_a_full_copy() {
+    let via_with_content = fixture("0.6.0").restamped("0.7.0", "0.7.0").unwrap();
+    let via_copy = restamped_by_copy(fixture("0.6.0"), "0.7.0", "0.7.0");
+
+    assert_eq!(
+        digest_of(&via_with_content).unwrap(),
+        digest_of(&via_copy).unwrap(),
+        "restamped and restamped_by_copy give the same digest"
+    );
+    assert_eq!(
+        to_bytes(&via_with_content),
+        to_bytes(&via_copy),
+        "restamped and restamped_by_copy write the same bytes"
+    );
+}
+
+#[test]
+fn restamping_a_spilled_ir_leaves_its_content_in_the_spill_file() {
+    let dir = scratch_dir("spill");
+
+    let ir = spilled_fixture("0.6.0", &dir);
+    assert!(
+        ir.content.is_file_backed(),
+        "the fixture itself is file-backed"
+    );
+
+    let restamped = ir.restamped("0.7.0", "0.7.0").unwrap();
+    assert!(
+        restamped.content.is_file_backed(),
+        "restamping a spilled Ir leaves its content in the spill file"
+    );
+
+    let via_copy = restamped_by_copy(spilled_fixture("0.6.0", &dir), "0.7.0", "0.7.0");
+    assert_eq!(
+        digest_of(&restamped).unwrap(),
+        digest_of(&via_copy).unwrap(),
+        "restamped and restamped_by_copy give the same digest for a spilled Ir too"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
