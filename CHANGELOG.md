@@ -8,6 +8,17 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+## [0.13.1] — 2026-12-06
+
+**The same memory for older artifacts.** `verify --against-source` on an artifact made by an earlier brygge
+version held the content of every file in memory while it compared, so on a large repository the check could
+be stopped for lack of memory. After any release, that is every artifact you already have. This was so since
+0.7.0. The check now keeps file content on disk, as `decode` does, and needs about the same memory as for an
+artifact made by this version. Its result is unchanged. Artifacts are unchanged, and the IR contract stays
+0.4.0. Install with `cargo install --locked brygge`, or download a binary from the GitHub release.
+
+The detailed changes that made up 0.13.1 follow.
+
 ### Fixed
 
 - `verify --against-source` on an artifact written by an earlier brygge version held the content of every file in

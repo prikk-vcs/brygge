@@ -844,6 +844,57 @@ multiple.
 **slackmoji, 0.13.0 only, an unscored row:** artifact 646,080 B, decode 54 ms / 12,452 KiB peak, `verify` 10 ms /
 8,932 KiB peak.
 
+### The 0.13.1 cut (request 108)
+
+**The binaries, named by their own SHA-256, never a local rebuild for the previous release** (review 195's Q-1):
+- **0.13.0:** `815e53903ac838e9c2a4d6ae8f9a2c7117695d6be61966ed52fda6727e06a9fb`, `fixtures/previous-release/0.13.0/brygge`,
+  taken from the x86_64 Linux archive `sha256:4d40c72f6fecae8e1bf532ca69d0601960154b2934d1b220c3d72b23c9b4d4fc`,
+  which is attested (the bare binary has no attestation of its own);
+- **0.13.1:** `a3fe7bf24c2e45d0e177510a2dee19e4318fba261b8918b2e15a7b6c7ca5e59f`, this cut's own release build.
+
+Only `brygge-ir`'s `restamp`/`builder`/`content`/`transform::edit` changed this cycle (0.13.1's own fix), so the
+real corpus run is due (review 253 §3). No reading reached 16 on either leg; the first attempt stands.
+
+| Leg | Reading | Value |
+|---|---|---:|
+| 0.13.0 | before run 1 | 6.56 |
+| 0.13.0 | before run 2 | 6.15 |
+| 0.13.0 | before run 3 | 6.92 |
+| 0.13.0 | after run 3 | 7.19 |
+| 0.13.1 | before run 1 | 7.19 |
+| 0.13.1 | before run 2 | 7.22 |
+| 0.13.1 | before run 3 | 7.18 |
+| 0.13.1 | after run 3 | 5.63 |
+
+| Release | Repository | Artifact size | Decode time (median) | Decode peak RSS (median) | `verify` time (median) | `verify` peak RSS (median) |
+|---|---|---:|---:|---:|---:|---:|
+| 0.13.0 | eza | 10,727,410 B | 1,208 ms | 105,736 KiB | 141 ms | 17,780 KiB |
+| 0.13.0 | fish-shell | 991,301,349 B | 49,430 ms | 434,932 KiB | 9,331 ms | 81,652 KiB |
+| 0.13.0 | tortoisehg-thg | 336,240,069 B | 68,201 ms | 257,928 KiB | 3,371 ms | 56,980 KiB |
+| 0.13.1 | eza | 10,727,410 B | 1,177 ms (−2.6%) | 106,416 KiB (+0.6%) | 138 ms (−2.1%) | 17,064 KiB (−4.0%) |
+| 0.13.1 | fish-shell | 991,301,349 B | 49,637 ms (+0.4%) | 432,884 KiB (−0.5%) | 9,102 ms (−2.5%) | 80,900 KiB (−0.9%) |
+| 0.13.1 | tortoisehg-thg | 336,240,068 B | 68,873 ms (+1.0%) | 256,068 KiB (−0.7%) | 3,299 ms (−2.1%) | 58,092 KiB (+1.9%) |
+
+**tortoisehg-thg's artifact shrinks by exactly 1 byte** (336,240,069 → 336,240,068): the same version-stamp
+effect noted at the 0.13.0 cut, cascading through the Hg artifact's DEFLATE framing by one byte, in the other
+direction this time.
+
+**The worst adverse swing is tortoisehg-thg's `verify` peak RSS at +1.9%, well under the 10% gate.** No figure
+moved by a multiple.
+
+**slackmoji, 0.13.1 only, an unscored row:** artifact 646,080 B, decode 57 ms / 11,844 KiB peak, `verify` 13 ms /
+8,972 KiB peak.
+
+**The cross-version measurement (review 253 §4(d)):** `tortoisehg-thg`'s `verify --against-source`, measured
+with the same `os.wait4` discipline, `--no-cpu-cap`, back to back — same-version (decoded and checked by
+0.13.1) against cross-version (decoded by 0.13.0, checked by 0.13.1). Time is reported, not gated here (review
+252/253: this check gates memory and the outcome only).
+
+| Check | Time | Peak RSS | Outcome |
+|---|---:|---:|---|
+| same-version | 66,794 ms | 212,496 KiB | `corresponds` |
+| cross-version | 65,028 ms | 212,556 KiB (100.0% of same-version) | `corresponds`, decoded by brygge 0.13.0, re-derived by 0.13.1 |
+
 ## Result — Git target (RFC 019 D-8)
 
 One row per run: the real decode (and, where the handoff's §1 "Before encoding" step applies,

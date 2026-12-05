@@ -48,7 +48,7 @@ is written by the architect and reviewed/approved per `GOVERNANCE.md`.
 
 ## State
 
-**brygge 0.13.0 is released, Read what Git reads (2026-12-04). Artifacts are still IR contract `0.4.0`; brygge
+**brygge 0.13.1 is released (2026-12-06), a patch on 0.13.0, Read what Git reads (2026-12-04). Artifacts are still IR contract `0.4.0`; brygge
 still reads contracts `0.2.0` and `0.3.0`.** Since 0.1.0 (2026-09-24), all four
 sources on the gradient
 decode into the IR (contract `0.2.0`, RFC 011; its artifacts are now written as contract `0.4.0`, RFC
