@@ -8,6 +8,14 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+### Fixed
+
+- `verify --against-source` on an artifact written by an earlier brygge version held the content of every file in
+  memory while it compared, where the same check on a current artifact keeps it on disk. This was so since 0.7.0.
+  Measured with 0.13.0: about 1.8 GB for tortoisehg-thg, against about 0.2 GB for a current artifact, and more
+  than 8 GiB for fish-shell, where the check was stopped. Such a check now keeps file content on disk, as
+  `decode` does, and needs about the same memory as for a current artifact. Its result is unchanged.
+
 ## [0.13.0] — 2026-12-04
 
 **Read what Git reads.** brygge now reads a Git repository only as Git itself would, or refuses it by name. A
