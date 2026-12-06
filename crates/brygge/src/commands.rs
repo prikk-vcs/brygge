@@ -3510,6 +3510,17 @@ fn run_encode_git_with_check(
     env.apply(&mut init);
     init.current_dir(&partial);
     init.arg(&git_dir);
+    // RFC 019 D-2, Non-goals ("`--object-format` is a later, separate decision"), review 257: these are
+    // `-c init.defaultObjectFormat`/`init.defaultRefFormat`, not `--object-format`/`--ref-format` — the
+    // flags would refuse to run on a Git older than 2.45, where these two `-c` keys are silently
+    // ignored instead, and such a Git still writes SHA-1 with `files` refs, since `GitEnv::apply`
+    // already clears `GIT_DEFAULT_HASH`/`GIT_DEFAULT_REF_FORMAT` by starting from `env_clear()`.
+    init.args([
+        "-c",
+        "init.defaultObjectFormat=sha1",
+        "-c",
+        "init.defaultRefFormat=files",
+    ]);
     init.args([
         "init",
         "--quiet",

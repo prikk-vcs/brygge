@@ -385,7 +385,10 @@ fn against_target_on_a_non_bare_clone_under_git_3_defaults() {
         .expect("run brygge encode git");
     assert!(encode_status.success(), "encode git failed");
 
-    // The real git (no wrapper) clones the bare result into a non-bare worktree.
+    // The real git (no wrapper) clones the bare result into a non-bare worktree. A plain clone gives
+    // the default branch ("main") a local head, but every other branch ("feature") only a
+    // refs/remotes/origin/* tracking ref — so a local branch is made for it, and the remote (with its
+    // own tracking refs) is then dropped, leaving the worktree's refs matching the artifact's exactly.
     let worktree = scratch_dir("worktree").join("clone");
     let clone_status = Command::new(real_git_path())
         .args(["clone", "-q"])
@@ -396,6 +399,22 @@ fn against_target_on_a_non_bare_clone_under_git_3_defaults() {
         .status()
         .expect("run the real git clone");
     assert!(clone_status.success(), "git clone failed");
+    let branch_status = Command::new(real_git_path())
+        .current_dir(&worktree)
+        .args(["branch", "feature", "origin/feature"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .status()
+        .expect("run the real git branch");
+    assert!(branch_status.success(), "git branch feature failed");
+    let remote_status = Command::new(real_git_path())
+        .current_dir(&worktree)
+        .args(["remote", "remove", "origin"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .status()
+        .expect("run the real git remote remove");
+    assert!(remote_status.success(), "git remote remove origin failed");
 
     let output = Command::new(bin())
         .arg("verify")
