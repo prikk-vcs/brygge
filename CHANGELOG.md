@@ -8,6 +8,16 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+### Fixed
+
+- `encode git` left the repository it writes to the installed Git's own defaults, and found that repository
+  from its working directory. Git 3.0's announced defaults (SHA-256 objects, reftable refs, and
+  `safe.bareRepository=explicit`) would have made every `encode git` fail, with only Git's exit code to say
+  why. It now names the repository on every `git` call and writes SHA-1 with `files` refs, as RFC 019 decided,
+  whatever the installed Git's defaults; `verify --against-target` names the repository it reads the same
+  way. Results on today's Git are unchanged. A `HEAD` that Git cannot read is now reported as what Git said,
+  never as an unborn `HEAD`.
+
 ## [0.13.1] — 2026-12-06
 
 **The same memory for older artifacts.** `verify --against-source` on an artifact made by an earlier brygge

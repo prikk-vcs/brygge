@@ -12,6 +12,10 @@ shadowed by the built-in).
 
 - **`<dir>` must not already exist.** brygge refuses otherwise, naming it.
 - brygge verifies the artifact first, the same way every command that reads one does.
+- **It runs the `git` on your `PATH`, Git 2.28 or later** (it passes `--initial-branch`, which Git added in
+  2.28; an earlier Git refuses it, and brygge reports that failure). brygge itself chooses the repository's
+  format, SHA-1 with `files` refs, and names the repository on every `git` call, so neither your Git
+  configuration nor your Git's own defaults change the result's commits, refs or format.
 - The result is a **bare** repository: clone or push it, rather than checking it out in place —
   `git clone <dir> my-project`.
 - **A sidecar report, `<dir>.brygge-report`,** is written beside the repository, in the machine format
