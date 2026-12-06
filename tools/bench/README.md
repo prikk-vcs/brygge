@@ -1365,3 +1365,14 @@ All green: `cargo fmt --check`; clippy `-D warnings` on stable, `x86_64-pc-windo
 links (ok, 85), the book (ok, no warnings), `cargo deny` (advisories/bans/licenses/sources ok). The
 release-tools suite hit one flaky `check-published` case on its first run (the same pre-existing flake
 seen in review 168's own CI run, unrelated to this batch's files) — clean, **75/75**, on retry.
+
+### The 0.13.2 cut (request 110)
+
+**The binaries, named by their own SHA-256, never a local rebuild for the previous release** (review 195's Q-1):
+- **0.13.1:** `00869c57a92247e74040c680ba7c2073408d7250d32f3c640e5800e68a0605c7`, `fixtures/previous-release/0.13.1/brygge`,
+  taken from the x86_64 Linux archive `sha256:037a80957d2edfe1fe69f5cec5dcc205b72a3280b84ae9aed489af01fd600e69`,
+  which is attested (the bare binary has no attestation of its own);
+- **0.13.2:** `b6271cd717a35f5c5ffae9d45cf5d43ebf53a8d069593f1f1ccf0447d68f92c1`, this cut's own release build.
+
+No decoder, `brygge-ir`, or the CLI's decode path changed this cycle, so the real corpus run is not due
+(`releasing.md`); 0.13.1's row stands.

@@ -8,6 +8,17 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+## [0.13.2] — 2026-12-07
+
+**encode git writes what brygge decided.** `encode git` took the shape of the repository it writes from the
+installed Git's own defaults, and found that repository from its working directory. Git 3.0, announced but not
+yet dated, changes those defaults, and every `encode git` would then have failed. brygge now names the
+repository on every `git` call and writes SHA-1 with `files` refs itself, as it always meant to. On today's Git
+every result is unchanged. Artifacts are unchanged, and the IR contract stays 0.4.0. Install with
+`cargo install --locked brygge`, or download a binary from the GitHub release.
+
+The detailed changes that made up 0.13.2 follow.
+
 ### Fixed
 
 - `encode git` left the repository it writes to the installed Git's own defaults, and found that repository
