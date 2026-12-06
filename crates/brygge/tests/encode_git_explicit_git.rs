@@ -299,13 +299,13 @@ fn encode_git_writes_sha1_with_files_refs_whatever_the_installed_gits_defaults()
     );
 
     let report = std::fs::read_to_string(report_path_of(&out)).expect("read the sidecar report");
-    assert!(
-        report.contains("encode_git.check=corresponds"),
-        "{report}"
-    );
+    assert!(report.contains("encode_git.check=corresponds"), "{report}");
 
     let (object_format, ref_format) = real_git_show_object_and_ref_format(&out);
-    assert_eq!(object_format, "sha1", "encode git wrote the wrong object format");
+    assert_eq!(
+        object_format, "sha1",
+        "encode git wrote the wrong object format"
+    );
     assert_eq!(ref_format, "files", "encode git wrote the wrong ref format");
 
     cleanup_scratch(&artifact);

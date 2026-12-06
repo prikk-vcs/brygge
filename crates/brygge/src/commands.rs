@@ -2133,6 +2133,39 @@ fn git_dir_flag(path: &Path) -> OsString {
     flag
 }
 
+/// How `HEAD` resolves, from `git symbolic-ref --quiet HEAD` and, only when that exits 1 (Git's "not a
+/// symbolic ref"), `git rev-parse --verify HEAD`.
+fn head_target(
+    symbolic: (Option<i32>, &[u8]),
+    rev_parse: impl FnOnce() -> Result<(Option<i32>, Vec<u8>), String>,
+) -> Result<encode_git::GitRefTarget, String> {
+    match symbolic.0 {
+        Some(0) => {
+            let name = String::from_utf8(symbolic.1.to_vec())
+                .map_err(|_| "git symbolic-ref printed non-UTF-8 output".to_string())?;
+            Ok(encode_git::GitRefTarget::Symbolic(name.trim().to_string()))
+        }
+        Some(1) => {
+            let (code, stdout) = rev_parse()?;
+            if code == Some(0) {
+                let hex_str = String::from_utf8(stdout)
+                    .map_err(|_| "git rev-parse printed non-UTF-8 output".to_string())?;
+                let oid = hex20(hex_str.trim())
+                    .ok_or_else(|| "git rev-parse printed a malformed object id".to_string())?;
+                Ok(encode_git::GitRefTarget::Oid(oid))
+            } else {
+                Err(format!(
+                    "HEAD is neither a symbolic ref nor a valid commit id (git rev-parse --verify \
+                     HEAD exit {code:?})"
+                ))
+            }
+        }
+        other => Err(format!(
+            "git symbolic-ref --quiet HEAD failed (exit {other:?})"
+        )),
+    }
+}
+
 /// `git for-each-ref` plus `HEAD` (RFC 019 D-6 §1: "listed with the §1 environment of G1", read-only, no
 /// user configuration), the ground truth [`encode_git::compare_git_target`] checks `refs/brygge/other/*`
 /// and `HEAD` against — namespaces `brygge_decode_git` itself never carries. `repo` is the git directory
@@ -2178,11 +2211,7 @@ fn list_git_refs(git: &Path, env: &GitEnv, repo: &Path) -> Result<Vec<encode_git
     let head_output = head_cmd
         .output()
         .map_err(|e| format!("cannot run git symbolic-ref: {e}"))?;
-    let head_ref_target = if head_output.status.success() {
-        let name = String::from_utf8(head_output.stdout)
-            .map_err(|_| "git symbolic-ref printed non-UTF-8 output".to_string())?;
-        encode_git::GitRefTarget::Symbolic(name.trim().to_string())
-    } else {
+    let head_ref_target = head_target((head_output.status.code(), &head_output.stdout), || {
         let mut rev_cmd = Subprocess::new(git);
         env.apply(&mut rev_cmd);
         rev_cmd.arg(&git_dir);
@@ -2191,16 +2220,8 @@ fn list_git_refs(git: &Path, env: &GitEnv, repo: &Path) -> Result<Vec<encode_git
         let rev_output = rev_cmd
             .output()
             .map_err(|e| format!("cannot run git rev-parse: {e}"))?;
-        if rev_output.status.success() {
-            let hex_str = String::from_utf8(rev_output.stdout)
-                .map_err(|_| "git rev-parse printed non-UTF-8 output".to_string())?;
-            let oid = hex20(hex_str.trim())
-                .ok_or_else(|| "git rev-parse printed a malformed object id".to_string())?;
-            encode_git::GitRefTarget::Oid(oid)
-        } else {
-            return Err("HEAD names no ref and resolves to no commit (unborn)".to_string());
-        }
-    };
+        Ok((rev_output.status.code(), rev_output.stdout))
+    })?;
     refs.push(encode_git::GitRef {
         name: "HEAD".to_string(),
         target: head_ref_target,

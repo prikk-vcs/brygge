@@ -5172,3 +5172,70 @@ fn render_svn_layout_human_root_form_is_unquoted_prose() {
         "layout: the whole repository as trunk\n"
     );
 }
+
+/// 0.13.2 D-3: `symbolic-ref` exit `0` is a symbolic `HEAD`; `rev-parse` is never run.
+#[test]
+fn head_target_symbolic_ref_success_is_symbolic() {
+    let result = head_target((Some(0), b"refs/heads/main\n"), || {
+        panic!("rev-parse must not run when symbolic-ref already succeeded")
+    });
+    assert_eq!(
+        result,
+        Ok(encode_git::GitRefTarget::Symbolic(
+            "refs/heads/main".to_string()
+        ))
+    );
+}
+
+/// 0.13.2 D-3: exit `1` ("not a symbolic ref") falls through to `rev-parse`; exit `0` there is a
+/// detached `HEAD` at a commit id.
+#[test]
+fn head_target_detached_head_is_an_oid() {
+    let oid_hex = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let result = head_target((Some(1), b""), || {
+        Ok((Some(0), format!("{oid_hex}\n").into_bytes()))
+    });
+    assert_eq!(result, Ok(encode_git::GitRefTarget::Oid(vec![0xaa; 20])));
+}
+
+/// 0.13.2 D-3: exit `1` then a failing `rev-parse` (exit `128`, Git's own refusal code) reports exactly
+/// what Git said — never "unborn".
+#[test]
+fn head_target_neither_symbolic_nor_a_commit_names_rev_parses_own_exit() {
+    let result = head_target((Some(1), b""), || Ok((Some(128), Vec::new())));
+    assert_eq!(
+        result,
+        Err(
+            "HEAD is neither a symbolic ref nor a valid commit id (git rev-parse --verify HEAD \
+             exit Some(128))"
+                .to_string()
+        )
+    );
+    assert!(!format!("{result:?}").contains("unborn"));
+}
+
+/// 0.13.2 D-3: `symbolic-ref` itself refusing (exit `128`, as Git does for a repository it rejects)
+/// reports that exit, and never calls `rev-parse` at all.
+#[test]
+fn head_target_symbolic_ref_refusal_never_runs_rev_parse() {
+    let result = head_target((Some(128), b""), || {
+        panic!("rev-parse must not run when symbolic-ref itself failed outright")
+    });
+    assert_eq!(
+        result,
+        Err("git symbolic-ref --quiet HEAD failed (exit Some(128))".to_string())
+    );
+}
+
+/// 0.13.2 D-3: `symbolic-ref` killed by a signal (`None`, no exit code) is reported the same way as any
+/// other non-`0`/`1` exit, and `rev-parse` is never run.
+#[test]
+fn head_target_symbolic_ref_no_exit_code_never_runs_rev_parse() {
+    let result = head_target((None, b""), || {
+        panic!("rev-parse must not run when symbolic-ref gave no exit code")
+    });
+    assert_eq!(
+        result,
+        Err("git symbolic-ref --quiet HEAD failed (exit None)".to_string())
+    );
+}
