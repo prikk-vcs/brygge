@@ -4,6 +4,7 @@
 //! repository is routed through [`crate::display`] before it reaches stdout or stderr (CR-19).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Write as IoWrite};
 use std::path::{Path, PathBuf};
@@ -2124,13 +2125,24 @@ impl AgainstTargetOutcome {
     }
 }
 
+/// `--git-dir=<path>` built as bytes (`OsString`), never through `Display`, so a non-UTF-8 path still
+/// reaches `git` exactly as given.
+fn git_dir_flag(path: &Path) -> OsString {
+    let mut flag = OsString::from("--git-dir=");
+    flag.push(path.as_os_str());
+    flag
+}
+
 /// `git for-each-ref` plus `HEAD` (RFC 019 D-6 §1: "listed with the §1 environment of G1", read-only, no
 /// user configuration), the ground truth [`encode_git::compare_git_target`] checks `refs/brygge/other/*`
-/// and `HEAD` against — namespaces `brygge_decode_git` itself never carries.
+/// and `HEAD` against — namespaces `brygge_decode_git` itself never carries. `repo` is the git directory
+/// itself (RFC 019 D-1): every call below names it with `--git-dir`, never the current directory.
 fn list_git_refs(git: &Path, env: &GitEnv, repo: &Path) -> Result<Vec<encode_git::GitRef>, String> {
+    let git_dir = git_dir_flag(repo);
+
     let mut cmd = Subprocess::new(git);
     env.apply(&mut cmd);
-    cmd.current_dir(repo);
+    cmd.arg(&git_dir);
     cmd.args(["for-each-ref", "--format=%(objectname) %(refname)"]);
     cmd.stdin(Stdio::null()).stderr(Stdio::null());
     let output = cmd
@@ -2160,20 +2172,20 @@ fn list_git_refs(git: &Path, env: &GitEnv, repo: &Path) -> Result<Vec<encode_git
 
     let mut head_cmd = Subprocess::new(git);
     env.apply(&mut head_cmd);
-    head_cmd.current_dir(repo);
+    head_cmd.arg(&git_dir);
     head_cmd.args(["symbolic-ref", "--quiet", "HEAD"]);
     head_cmd.stdin(Stdio::null()).stderr(Stdio::null());
     let head_output = head_cmd
         .output()
         .map_err(|e| format!("cannot run git symbolic-ref: {e}"))?;
-    let head_target = if head_output.status.success() {
+    let head_ref_target = if head_output.status.success() {
         let name = String::from_utf8(head_output.stdout)
             .map_err(|_| "git symbolic-ref printed non-UTF-8 output".to_string())?;
         encode_git::GitRefTarget::Symbolic(name.trim().to_string())
     } else {
         let mut rev_cmd = Subprocess::new(git);
         env.apply(&mut rev_cmd);
-        rev_cmd.current_dir(repo);
+        rev_cmd.arg(&git_dir);
         rev_cmd.args(["rev-parse", "--verify", "HEAD"]);
         rev_cmd.stdin(Stdio::null()).stderr(Stdio::null());
         let rev_output = rev_cmd
@@ -2191,7 +2203,7 @@ fn list_git_refs(git: &Path, env: &GitEnv, repo: &Path) -> Result<Vec<encode_git
     };
     refs.push(encode_git::GitRef {
         name: "HEAD".to_string(),
-        target: head_target,
+        target: head_ref_target,
     });
     Ok(refs)
 }
@@ -2210,11 +2222,28 @@ fn hex20(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Checks `ir` against a real Git repository someone kept (RFC 019 D-6): lists its refs, decodes it with
+/// The git directory `repo` resolves to: `repo/.git` if that is a directory, else `repo` itself. This
+/// repeats `brygge-decode-git`'s own rule (`open.rs`, `git_dir_of`), and is only called after that
+/// decoder has already accepted `repo` (via [`decode_source`] below), so only its two accepted shapes —
+/// a working tree with a `.git` directory, or a path that is already a git directory — ever reach it.
+fn git_dir_of_accepted(repo: &Path) -> PathBuf {
+    let dot_git = repo.join(".git");
+    if dot_git.is_dir() {
+        dot_git
+    } else {
+        repo.to_path_buf()
+    }
+}
+
+/// Checks `ir` against a real Git repository someone kept (RFC 019 D-6): decodes it with
 /// `brygge-decode-git` (the CLI's own decode path, under `storage`'s spill rules — never all in
-/// memory), and runs the one shared comparison [`encode_git::compare_git_target`]. Shared with
-/// `encode_git`'s own in-process check (`run_encode_git_with_check`), so the two can never see a
-/// different rule for the same question.
+/// memory), lists its refs, and runs the one shared comparison [`encode_git::compare_git_target`].
+/// Shared with `encode_git`'s own in-process check (`run_encode_git_with_check`), so the two can never
+/// see a different rule for the same question.
+///
+/// Decode runs before any `git` call (RFC 019 D-1), so the decoder's own repository-shape refusals (a
+/// `.git` file, a symlinked `.git`, a `commondir` — `brygge-decode-git`'s `open.rs`) answer with their
+/// exact reason for a redirected repository, before `git` ever runs against it.
 fn run_against_target(
     ir: &Ir,
     digest: &[u8; 32],
@@ -2229,15 +2258,6 @@ fn run_against_target(
         Err(e) => {
             return AgainstTargetOutcome::NotChecked(format!(
                 "cannot prepare git's environment: {e}"
-            ));
-        }
-    };
-    let result_refs = match list_git_refs(&git, &env, repo) {
-        Ok(r) => r,
-        Err(e) => {
-            return AgainstTargetOutcome::NotChecked(format!(
-                "cannot list {}'s refs: {e}",
-                repo.display()
             ));
         }
     };
@@ -2258,6 +2278,16 @@ fn run_against_target(
         Err((_, msg)) => {
             return AgainstTargetOutcome::NotChecked(format!(
                 "cannot decode {}: {msg}",
+                repo.display()
+            ));
+        }
+    };
+    let git_dir = git_dir_of_accepted(repo);
+    let result_refs = match list_git_refs(&git, &env, &git_dir) {
+        Ok(r) => r,
+        Err(e) => {
+            return AgainstTargetOutcome::NotChecked(format!(
+                "cannot list {}'s refs: {e}",
                 repo.display()
             ));
         }
@@ -3474,9 +3504,12 @@ fn run_encode_git_with_check(
     // being renamed into place, or removed by `cleanup`, whichever happens.
     guard.register_dir(&partial);
 
+    let git_dir = git_dir_flag(&partial);
+
     let mut init = Subprocess::new(&git);
     env.apply(&mut init);
     init.current_dir(&partial);
+    init.arg(&git_dir);
     init.args([
         "init",
         "--quiet",
@@ -3502,6 +3535,7 @@ fn run_encode_git_with_check(
     let mut import = Subprocess::new(&git);
     env.apply(&mut import);
     import.current_dir(&partial);
+    import.arg(&git_dir);
     import.args(["fast-import", "--quiet", "--done"]);
     import.stdin(Stdio::piped());
     let mut child = match import.spawn() {
