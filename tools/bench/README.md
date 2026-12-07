@@ -1376,3 +1376,506 @@ seen in review 168's own CI run, unrelated to this batch's files) — clean, **7
 
 No decoder, `brygge-ir`, or the CLI's decode path changed this cycle, so the real corpus run is not due
 (`releasing.md`); 0.13.1's row stands.
+
+## Where the time goes (0.14.0 P0, request 111)
+
+Machine: AMD Ryzen 9 9950X (16 cores, 32 threads), x86_64 Linux 7.3.7-2-cachyos, rustc (workspace
+toolchain), git 2.56.1, perf version 7.3.8-1.
+
+**Commit built: `4ab330c`** — `main`'s head at the time of this task, which is 0.13.2's release commit
+`7729786` plus request 112's test-only commit. `git diff --stat 7729786 4ab330c -- . \
+':!crates/brygge/tests/encode_git_explicit_git.rs'` is empty, confirming `4ab330c`'s product code is
+identical to `7729786`'s (review 264 §2's proof) — building at `4ab330c` is equivalent to building the
+0.13.2 release commit.
+
+No code, dependency, or script changed by this task. Everything below is a measurement of the existing
+0.13.2 binary; the design questions this feeds (RFC 025) are the architect's alone.
+
+### Build commands
+
+Plain release (also used, unmodified, as `target/release/brygge`, kept from an earlier build at this
+same commit and re-verified below):
+```
+tools/contained.sh -- cargo build --release --locked -p brygge
+```
+
+Profiling build (line tables only; no optimisation-setting change; a separate `CARGO_TARGET_DIR` so
+`target/release` is untouched):
+```
+CARGO_TARGET_DIR=target/profiling CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+  tools/contained.sh -- cargo build --release --locked -p brygge
+```
+
+**Proof the profiling build writes the same bytes:** `decode git fixtures/corpus/git/jq --out <file>`
+with each binary, then `cmp` the two artifacts.
+
+- `target/release/brygge`: wrote 27,397,705 bytes.
+- `target/profiling/release/brygge`: wrote 27,397,705 bytes.
+- `cmp <release artifact> <profiling artifact>`: **no output — identical.**
+
+### perf command
+
+The handoff's original command (`perf record -F 499 --call-graph dwarf,16384 ...`) was refused by this
+machine's `kernel.perf_event_paranoid=2` even for self-profiling (`Failure to open event 'cpu/cycles/Pu'`
+— filed as request 111-question-perf-refuses-at-paranoid-2.md). Review 266 (`.git-exclude/reviewed/\
+266-111-question-perf-user-callchains.md`) identified the cause: with a call graph, `perf record` also
+asks for the kernel's part of each call chain by default, which paranoid=2 forbids. The corrected command,
+used for every one of the six profiles below:
+
+```
+perf record -e cycles:u -F 499 --user-callchains --call-graph dwarf,16384 -o <scratch>/<name>.data
+```
+
+run inside `tools/contained.sh --no-cpu-cap --`. Call chains are user space only (`--user-callchains`):
+`kernel.perf_event_paranoid` is 2, and it was not changed. `-e cycles:u` is named explicitly (not perf's
+default event) so the profile records what it sampled and anyone can rerun it.
+
+**Tooling note (not a design choice — a fact about this `perf` build):** this `perf` (7.3.8-1) has no
+`tid` sort key (`perf report -s help` does not list one; only `pid`/`tgid`, among others). `--sort pid`
+was used in its place for the "main thread vs. the rest" breakdown below — confirmed to carry the same
+information: on Linux the main thread's tid equals the process's own pid, and each `--sort pid` row's
+number is in fact a distinct thread id (confirmed by cross-checking against `--tid <that number>`, which
+narrows to exactly that one row), not the process id repeated. `--no-children -g none` was added to the
+symbol-table commands to get a flat, non-indented self-time listing.
+
+Timing (wall, user, sys) was measured by a separate, unprofiled run of the same command immediately
+before the profiled one, via the same `os.wait4` method `release-corpus.py` uses (`ru_utime`/`ru_stime`
+from the child's own rusage, elapsed wall time from `time.monotonic()` around the fork/wait4 pair) — so
+the reported times exclude `perf`'s own overhead. "Average cores used" is `(user_ms+sys_ms)/wall_ms`.
+
+Seconds for thread/phase shares are `share% × (perf record's own reported sample count ÷ 499 Hz)` — the
+sampled share of each profile's total CPU time, cross-checked against the unprofiled timing run's own
+user+sys figure (the two agree to within run-to-run variance in every profile below).
+
+### `uptime` readings (review 234's load rule: ≥16 ⇒ repeat once; two confounded readings ⇒ report both)
+
+| When | Reading (1m, 5m, 15m) | Context |
+|---|---|---|
+| 10:00:19 | 6.54, 3.91, 4.41 | before the plain release rebuild (step 1) |
+| 11:43:13 | 11.39, 8.01, 4.34 | resuming step 2 after review 266 |
+| 11:45:09 | 4.55, 6.69, 4.30 | before `git-fish` timing run |
+| 11:46:06 | 5.19, 6.48, 4.37 | before `git-fish` profiled run |
+| 11:50:13 | 6.31, 5.68, 4.48 | before `git-fish-renames` timing run |
+| 11:51:13 | 7.56, 6.14, 4.71 | before `git-fish-renames` profiled run |
+| 11:52:27 | 12.53, 7.78, 5.39 | before `hg-thg` timing run (1st attempt, failed on a harness bug, not load) |
+| 11:53:55 | 11.28, 8.67, 5.92 | before `hg-thg` timing run (retry, succeeded) |
+| 11:55:09 | 8.17, 8.07, 5.90 | before `hg-thg` profiled run |
+| 11:56:35 | 7.72, 7.98, 6.08 | before `verify-fish` timing run |
+| 11:56:53 | 7.01, 7.82, 6.05 | before `verify-fish` profiled run |
+| 11:57:12 | 5.92, 7.52, 5.99 | before `verify-thg` timing run |
+| 11:57:24 | 5.63, 7.41, 5.97 | before `verify-thg` profiled run |
+| 11:57:34 | 5.38, 7.29, 5.95 | before `encode-fish` timing run |
+| 11:59:13 | **25.04**, 14.87, 8.85 | before `encode-fish` profiled run — **confounded (≥16), run repeated** |
+| 12:00:42 | 9.74, 12.39, 8.53 | before repeating `encode-fish` profiled run (1st repeat attempt, failed on a leftover sidecar file, not load) |
+| 12:00:52 | 8.71, 12.08, 8.47 | before repeating `encode-fish` profiled run (2nd repeat attempt, succeeded, used below) |
+
+Only one run (`encode-fish`, profiled) saw a confounded (≥16) reading, and only once — the repeat's own
+reading was 9.74, well under 16, so no second confounded reading arose and the rule's "report both and go
+on" branch was not reached.
+
+### Timing summary (all six)
+
+| Profile | Wall | User+sys | Avg. cores |
+|---|---:|---:|---:|
+| `git-fish` | 49.32 s | 114.47 s | 2.32 |
+| `git-fish-renames` | 50.26 s | 116.57 s | 2.32 |
+| `hg-thg` | 69.46 s | 91.95 s | 1.32 |
+| `verify-fish` | 9.34 s | 9.31 s | 1.00 |
+| `verify-thg` | 3.44 s | 3.43 s | 0.99 |
+| `encode-fish` | 85.94 s | 91.24 s | 1.06 |
+
+### `git-fish` — `decode git fixtures/corpus/git/fish-shell --out <scratch>`
+
+perf record: 54,773 samples (109.77 sampled CPU-seconds at 499 Hz).
+
+**Main thread vs. the rest** (`--sort pid`): main thread 32.63% (35.82 s); all other threads (comm
+`brygge`, 548 thread rows) 67.31% (73.88 s) combined.
+
+**Top 25 by self time, main thread** (`--no-children -g none --tid <main> --sort dso,symbol --stdio`):
+```
+   4.73%  brygge       sha1_checked::compress::compression_states
+   4.44%  brygge       zlib_rs::inflate::inflate_fast_help_avx2
+   3.32%  brygge       sha2::sha256::x86::digest_blocks
+   3.18%  brygge       <sha1_checked::Sha1 as digest::Update>::update::{closure#0}
+   1.88%  brygge       brygge_decode_git::decode::decode_with_opened
+   1.00%  brygge       <alloc::collections::btree::map::BTreeMap<alloc::string::String, (gix_hash::object_id::ObjectId, u32)>>::insert
+   0.95%  libc.so.6    realloc
+   0.75%  libc.so.6    0x00000000000bc774
+   0.73%  libc.so.6    0x00000000000be119
+   0.71%  libc.so.6    0x00000000001ae6e5
+   0.70%  brygge       zlib_rs::inflate::inflate
+   0.69%  libc.so.6    0x00000000000bc78d
+   0.69%  brygge       brygge_decode_git::decode::snapshot
+   0.63%  libc.so.6    0x00000000001ae6c0
+   0.59%  libc.so.6    0x00000000000be133
+   0.54%  brygge       <alloc::collections::btree::map::entry::VacantEntry<alloc::string::String, (gix_hash::object_id::ObjectId, u32)>>::insert_entry
+   0.54%  brygge       zlib_rs::inflate::inftrees::inflate_table
+   0.50%  libc.so.6    0x00000000001ae6c4
+   0.40%  libc.so.6    0x00000000001ae6f7
+   0.33%  libc.so.6    0x00000000001b7f2f
+   0.28%  brygge       alloc::fmt::format::format_inner
+   0.27%  brygge       sha1_checked::compress::recompression_step
+   0.27%  libc.so.6    0x00000000001ae6eb
+   0.24%  brygge       miniz_oxide::deflate::core::compress_inner
+   0.20%  brygge       gix_pack::data::delta::apply
+```
+(sum of all 290 main-thread symbol rows: 32.38% of total samples — close to the 32.63% above; the small
+gap is call frames `perf` could not attribute to a single leaf symbol.)
+
+**Phase table, main thread (all 290 symbol rows, assigned by the handoff's table):**
+
+| Phase | Share | Seconds |
+|---|---:|---:|
+| inflate | 5.80% | 6.37 s |
+| delta | 0.28% | 0.31 s |
+| object-id check | 10.13% | 11.12 s |
+| content hash | 3.32% | 3.64 s |
+| tree and diff | 0.08% | 0.09 s |
+| rename inference | 0.00% | 0.00 s |
+| revlog | 0.00% | 0.00 s |
+| IR build | 0.01% | 0.01 s |
+| artifact write | 0.00% | 0.00 s |
+| memory | 1.10% | 1.21 s |
+| other | 11.66% | 12.80 s |
+
+"other"'s top 5: `brygge_decode_git::decode::decode_with_opened` (1.88%), and four unresolved
+`libc.so.6` addresses (0.75%, 0.73%, 0.71%, 0.69%) — `libc.so.6`'s local symbol table is stripped on this
+machine (`nm` on `/usr/lib/libc.so.6` finds only 3,167 dynamic symbols, no local ones); the nearest
+preceding *exported* symbol to each of these addresses is hundreds to thousands of bytes away, too far to
+attribute confidently to that export, so they are named only by address, not guessed into a phase.
+
+**Worker threads** (comm `brygge`, 548 tids, 67.31% / 73.88 s total), top 5:
+```
+  62.57%  brygge       miniz_oxide::deflate::core::compress_inner    (68.68 s)
+   2.48%  brygge       miniz_oxide::deflate::core::flush_block       (2.72 s)
+   1.70%  brygge       miniz_oxide::deflate::core::record_match      (1.87 s)
+   0.44%  brygge       miniz_oxide::deflate::core::record_literal    (0.48 s)
+   0.07%  brygge       <miniz_oxide::deflate::core::HuffmanOxide>::optimize_table  (0.08 s)
+```
+Matches the handoff's own expectation (deflate).
+
+### `git-fish-renames` — `decode git fixtures/corpus/git/fish-shell --infer-renames --out <scratch>`
+
+perf record: 59,562 samples (119.36 sampled CPU-seconds). The run inferred 1,271 renames (per its own
+fidelity report).
+
+**Main thread vs. the rest:** main thread 32.56% (38.86 s); all other threads (comm `brygge`, 548 thread
+rows) 67.35% (80.39 s) combined.
+
+**Top 25 by self time, main thread:**
+```
+   4.63%  brygge       sha1_checked::compress::compression_states
+   4.17%  brygge       zlib_rs::inflate::inflate_fast_help_avx2
+   3.23%  brygge       sha2::sha256::x86::digest_blocks
+   3.10%  brygge       <sha1_checked::Sha1 as digest::Update>::update::{closure#0}
+   1.80%  brygge       brygge_decode_git::decode::decode_with_opened
+   0.91%  libc.so.6    realloc
+   0.83%  libc.so.6    0x00000000000bc78d
+   0.82%  brygge       <alloc::collections::btree::map::BTreeMap<alloc::string::String, (gix_hash::object_id::ObjectId, u32)>>::insert
+   0.80%  libc.so.6    0x00000000000bc774
+   0.78%  libc.so.6    0x00000000000be119
+   0.76%  brygge       brygge_decode_git::decode::snapshot
+   0.76%  libc.so.6    0x00000000001ae6e5
+   0.68%  brygge       zlib_rs::inflate::inflate
+   0.66%  brygge       <alloc::collections::btree::map::entry::VacantEntry<alloc::string::String, (gix_hash::object_id::ObjectId, u32)>>::insert_entry
+   0.65%  libc.so.6    0x00000000000be133
+   0.62%  libc.so.6    0x00000000001ae6c0
+   0.51%  brygge       zlib_rs::inflate::inftrees::inflate_table
+   0.48%  libc.so.6    0x00000000001ae6c4
+   0.37%  libc.so.6    0x00000000001ae6f7
+   0.31%  libc.so.6    0x00000000001b7f2f
+   0.28%  brygge       sha1_checked::compress::recompression_step
+   0.28%  libc.so.6    0x00000000001ae6de
+   0.23%  brygge       miniz_oxide::deflate::core::compress_inner
+   0.20%  brygge       alloc::fmt::format::format_inner
+   0.20%  brygge       gix_pack::data::delta::apply
+```
+(sum of all 320 main-thread symbol rows: 32.35%.)
+
+**No symbol matching the rename/similarity pattern (`brygge_decode_git::…rename`/`…similar`) appears
+anywhere in this profile** — not on the main thread, not on any worker thread — despite 1,271 renames
+being inferred. The cost is apparently inlined into a caller (e.g. `decode_with_opened`) at this
+optimisation level, not separately named, or too small relative to the sampling rate to register on its
+own; this profile cannot distinguish the two.
+
+**Phase table, main thread (all 320 symbol rows):**
+
+| Phase | Share | Seconds |
+|---|---:|---:|
+| inflate | 5.54% | 6.61 s |
+| delta | 0.28% | 0.33 s |
+| object-id check | 9.85% | 11.76 s |
+| content hash | 3.23% | 3.86 s |
+| tree and diff | 0.07% | 0.08 s |
+| rename inference | 0.00% | 0.00 s |
+| revlog | 0.00% | 0.00 s |
+| IR build | 0.05% | 0.06 s |
+| artifact write | 0.00% | 0.00 s |
+| memory | 1.09% | 1.30 s |
+| other | 12.24% | 14.61 s |
+
+"other"'s top 5: `decode_with_opened` (1.80%) and four unresolved `libc.so.6` addresses (0.83%, 0.80%,
+0.78%, 0.76%) — same stripped-symbol-table situation as `git-fish`.
+
+**Worker threads** (comm `brygge`, 548 tids, 67.35% / 80.39 s total), top 5:
+```
+  62.84%  brygge       miniz_oxide::deflate::core::compress_inner    (75.01 s)
+   2.26%  brygge       miniz_oxide::deflate::core::flush_block       (2.70 s)
+   1.60%  brygge       miniz_oxide::deflate::core::record_match      (1.91 s)
+   0.53%  brygge       miniz_oxide::deflate::core::record_literal    (0.63 s)
+   0.06%  brygge       <miniz_oxide::deflate::core::HuffmanOxide>::optimize_table  (0.07 s)
+```
+
+### `hg-thg` — `decode hg fixtures/corpus/hg/tortoisehg-thg --out <scratch>`
+
+perf record: 46,738 samples (93.66 sampled CPU-seconds). (The decode's own exit code is 10 — "recorded
+loss": one `other`-category loss, per its own fidelity report — accepted by the timing harness's
+`allow_exit` the same way `release-corpus.py`'s does; the artifact was written either way, 336,240,069
+bytes, identical between the timing and profiled runs.)
+
+**Main thread vs. the rest:** main thread 71.24% (66.73 s); all other threads (comm `brygge`, 216 thread
+rows) 28.79% (26.97 s) combined.
+
+**Top 25 by self time, main thread:**
+```
+   6.68%  brygge       <ruzstd::huff0::huff0_decoder::HuffmanDecoder>::next_state
+   5.98%  brygge       <ruzstd::huff0::huff0_decoder::HuffmanTable>::build_decoder
+   5.66%  brygge       <ruzstd::fse::fse_decoder::FSEDecoder>::update_state
+   4.36%  brygge       ruzstd::decoding::literals_section_decoder::decode_literals
+   3.92%  brygge       sha1_checked::compress::compression_states
+   3.85%  brygge       <ruzstd::fse::fse_decoder::FSETable>::build_decoding_table
+   3.43%  libc.so.6    0x00000000001b7f2f
+   3.03%  brygge       ruzstd::decoding::sequence_section_decoder::decode_sequences
+   2.85%  brygge       <ruzstd::decoding::ringbuffer::RingBuffer>::extend_from_within_unchecked
+   2.50%  brygge       <sha1_checked::Sha1 as digest::Update>::update::{closure#0}
+   2.08%  brygge       brygge_decode_hg::util::parse_hex20
+   2.01%  brygge       ruzstd::decoding::sequence_execution::execute_sequences
+   1.96%  brygge       <ruzstd::bit_io::bit_reader_reverse::BitReaderReversed>::refill
+   1.91%  brygge       sha2::sha256::x86::digest_blocks
+   1.89%  brygge       <ruzstd::decoding::ringbuffer::RingBuffer>::extend
+   1.54%  brygge       <ruzstd::decoding::decode_buffer::DecodeBuffer>::repeat
+   1.04%  libc.so.6    realloc
+   0.94%  brygge       brygge_decode_hg::decode::diff_manifests
+   0.85%  brygge       brygge_decode_hg::manifest::parse
+   0.78%  libc.so.6    0x00000000000be119
+   0.69%  libc.so.6    0x00000000000bc774
+   0.68%  brygge       <alloc::collections::btree::map::BTreeMap<alloc::string::String, brygge_decode_hg::manifest::Entry>>::insert
+   0.50%  libc.so.6    0x00000000001b7f06
+   0.50%  brygge       <ruzstd::fse::fse_decoder::FSETable>::build_decoder
+   0.48%  libc.so.6    0x00000000000be133
+```
+(sum of all 364 main-thread symbol rows: 70.86%.)
+
+**Phase table, main thread (all 364 symbol rows):**
+
+| Phase | Share | Seconds |
+|---|---:|---:|
+| inflate | 41.77% | 39.12 s |
+| delta | 0.00% | 0.00 s |
+| object-id check | 6.62% | 6.20 s |
+| content hash | 1.91% | 1.79 s |
+| tree and diff | 0.00% | 0.00 s |
+| rename inference | 0.00% | 0.00 s |
+| revlog | 0.48% | 0.45 s |
+| IR build | 0.04% | 0.04 s |
+| artifact write | 0.01% | 0.01 s |
+| memory | 1.48% | 1.39 s |
+| other | 18.55% | 17.37 s |
+
+`ruzstd` (zstd decoding — this corpus's revlogs are zstd-compressed, not zlib) is bucketed under
+"inflate" per the handoff's table, which names "`ruzstd` decoding" there explicitly despite zstd not
+being DEFLATE. "other"'s top 5: an unresolved `libc.so.6` address (3.43%), `brygge_decode_hg::util::\
+parse_hex20` (2.08%), `brygge_decode_hg::decode::diff_manifests` (0.94%), `brygge_decode_hg::manifest::\
+parse` (0.85%), and another unresolved `libc.so.6` address (0.78%) — none of these three
+`brygge_decode_hg` functions is under `revlog`/`delta`/`node` in its own path, so none matches the
+table's `revlog` row literally.
+
+**Worker threads** (comm `brygge`, 216 tids, 28.79% / 26.97 s total), top 5:
+```
+  26.75%  brygge       miniz_oxide::deflate::core::compress_inner    (25.05 s)
+   1.00%  brygge       miniz_oxide::deflate::core::flush_block       (0.94 s)
+   0.65%  brygge       miniz_oxide::deflate::core::record_match      (0.61 s)
+   0.24%  brygge       miniz_oxide::deflate::core::record_literal    (0.22 s)
+   0.04%  brygge       <miniz_oxide::deflate::core::HuffmanOxide>::optimize_table  (0.04 s)
+```
+
+### `verify-fish` — `verify <git-fish's artifact>`
+
+perf record: 4,668 samples (9.35 sampled CPU-seconds). Single-threaded: main thread 100.00% (9.35 s); no
+other threads.
+
+**Top 25 by self time, main thread:**
+```
+  44.89%  brygge       miniz_oxide::inflate::core::decompress_fast
+  36.59%  brygge       sha2::sha256::x86::digest_blocks
+   7.86%  brygge       miniz_oxide::inflate::core::apply_match
+   2.50%  libc.so.6    0x00000000001b7db7
+   0.66%  brygge       miniz_oxide::inflate::core::decompress_with_limit
+   0.52%  libc.so.6    0x00000000001b7d9b
+   0.52%  libc.so.6    0x00000000001b7d84
+   0.52%  brygge       miniz_oxide::inflate::core::init_tree
+   0.50%  libc.so.6    0x00000000001b7d39
+   0.38%  libc.so.6    0x00000000001b7d5d
+   0.28%  libc.so.6    0x00000000001b7d63
+   0.26%  brygge       miniz_oxide::inflate::core::transfer
+   0.26%  libc.so.6    0x00000000001b7f2f
+   0.20%  libc.so.6    0x00000000001b7d3c
+   0.18%  libc.so.6    0x00000000001b7d13
+   0.15%  libc.so.6    0x00000000001b7d8a
+   0.15%  libc.so.6    0x00000000001b7d04
+   0.13%  libc.so.6    0x00000000001b7d00
+   0.13%  libc.so.6    0x00000000001b7d94
+   0.13%  brygge       brygge::commands::compute_internal_checks
+   0.12%  brygge       brygge_ir::artifact::read_from_v3::<std::fs::File>
+   0.10%  libc.so.6    0x00000000001ae6de
+   0.10%  brygge       brygge_ir::artifact::check_structure
+   0.09%  libc.so.6    0x00000000001b861c
+   0.09%  libc.so.6    0x00000000001b7d58
+```
+(sum of all 109 main-thread symbol rows: 99.51%.)
+
+**Phase table, main thread (all 109 symbol rows):**
+
+| Phase | Share | Seconds |
+|---|---:|---:|
+| inflate | 54.19% | 5.07 s |
+| delta | 0.00% | 0.00 s |
+| object-id check | 0.00% | 0.00 s |
+| content hash | 36.63% | 3.43 s |
+| tree and diff | 0.00% | 0.00 s |
+| rename inference | 0.00% | 0.00 s |
+| revlog | 0.00% | 0.00 s |
+| IR build | 0.42% | 0.04 s |
+| artifact write | 0.32% | 0.03 s |
+| memory | 0.06% | 0.01 s |
+| other | 7.89% | 0.74 s |
+
+`brygge_ir::artifact::read_from_v3`/`check_structure` fall under the handoff's "artifact write" row,
+which names the crate/module path `brygge_ir::artifact` without restricting to writes — applied literally
+as given, even though these two particular functions read.
+
+No worker threads (verify is single-threaded here).
+
+### `verify-thg` — `verify <hg-thg's artifact>`
+
+perf record: 1,794 samples (3.60 sampled CPU-seconds). Single-threaded: main thread 100.00% (3.60 s); no
+other threads.
+
+**Top 25 by self time, main thread:**
+```
+  39.43%  brygge       sha2::sha256::x86::digest_blocks
+  39.37%  brygge       miniz_oxide::inflate::core::decompress_fast
+   7.41%  brygge       miniz_oxide::inflate::core::apply_match
+   2.12%  libc.so.6    0x00000000001b7db7
+   1.00%  libc.so.6    0x00000000001b7d84
+   0.84%  brygge       miniz_oxide::inflate::core::decompress_with_limit
+   0.71%  brygge       miniz_oxide::inflate::core::init_tree
+   0.66%  libc.so.6    0x00000000001b7d39
+   0.59%  libc.so.6    0x00000000001b7d5d
+   0.57%  brygge       miniz_oxide::inflate::core::transfer
+   0.47%  libc.so.6    0x00000000001b7d3c
+   0.46%  brygge       brygge_ir::builder::canonical_order_ids
+   0.35%  libc.so.6    0x00000000001b7d63
+   0.29%  libc.so.6    0x00000000001b7d9b
+   0.29%  libc.so.6    0x00000000001b7d04
+   0.24%  brygge       brygge::commands::compute_internal_checks
+   0.24%  libc.so.6    0x00000000001b7f06
+   0.18%  brygge       brygge_ir::artifact::read_from_v3::<std::fs::File>
+   0.18%  libc.so.6    0x00000000001b7db1
+   0.18%  libc.so.6    0x00000000001b7d58
+   0.17%  brygge       brygge_ir::artifact::check_structure
+   0.16%  brygge       <brygge_ir::model::ChangeAtom>::decode
+   0.15%  libc.so.6    0x00000000001b7d53
+   0.12%  brygge       <std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&brygge_ir::model::AtomId>
+   0.12%  libc.so.6    0x00000000001b861c
+```
+(sum of all 86 main-thread symbol rows: 100.00%.)
+
+**Phase table, main thread (all 86 symbol rows):**
+
+| Phase | Share | Seconds |
+|---|---:|---:|
+| inflate | 48.96% | 1.76 s |
+| delta | 0.00% | 0.00 s |
+| object-id check | 0.00% | 0.00 s |
+| content hash | 39.43% | 1.42 s |
+| tree and diff | 0.00% | 0.00 s |
+| rename inference | 0.00% | 0.00 s |
+| revlog | 0.00% | 0.00 s |
+| IR build | 1.38% | 0.05 s |
+| artifact write | 0.59% | 0.02 s |
+| memory | 0.06% | 0.00 s |
+| other | 9.58% | 0.34 s |
+
+`brygge_ir::builder::canonical_order_ids` falls under "IR build" per the table's `brygge_ir::builder`
+entry. No worker threads (verify is single-threaded here too).
+
+### `encode-fish` — `encode git <git-fish's artifact> --out <scratch>`
+
+perf record: 43,052 samples (86.28 sampled CPU-seconds), on this task's repeated (load-clean) attempt —
+see the `uptime` table above. `perf` followed the `git` child process by default (`inherit`, unchanged).
+
+**Main thread vs. the rest:** main thread 77.61% (66.96 s); worker threads of `brygge` itself (comm
+`brygge`, 2 tids) 0.00% combined (effectively idle — top symbols were a stdin buffered-read helper and an
+allocator entry point, each at 0.00%); the `git` child process (comm `git`, 1 tid) **22.39% (19.32 s)**.
+
+**Top 25 by self time, main thread:**
+```
+  15.37%  brygge       miniz_oxide::inflate::core::decompress_fast
+  12.39%  brygge       sha2::sha256::x86::digest_blocks
+   6.47%  brygge       sha1_checked::compress::compression_states
+   4.80%  brygge       zlib_rs::inflate::inflate_fast_help_avx2
+   4.02%  brygge       <sha1_checked::Sha1 as digest::Update>::update::{closure#0}
+   2.54%  brygge       brygge_decode_git::decode::decode_with_opened
+   2.47%  brygge       miniz_oxide::inflate::core::apply_match
+   1.92%  libc.so.6    0x00000000001b7f2f
+   1.88%  libc.so.6    0x00000000000be119
+   1.86%  libc.so.6    0x00000000000bc774
+   1.45%  libc.so.6    0x00000000000bc78d
+   1.43%  libc.so.6    0x00000000000be133
+   1.38%  libc.so.6    realloc
+   1.24%  brygge       <alloc::collections::btree::map::BTreeMap<alloc::string::String, (gix_hash::object_id::ObjectId, u32)>>::insert
+   1.11%  brygge       zlib_rs::inflate::inflate
+   1.04%  libc.so.6    0x00000000001ae6e5
+   0.88%  libc.so.6    0x00000000001ae6c0
+   0.87%  brygge       brygge_decode_git::decode::snapshot
+   0.84%  libc.so.6    0x00000000001b7db7
+   0.81%  brygge       zlib_rs::inflate::inftrees::inflate_table
+   0.71%  brygge       <alloc::collections::btree::map::entry::VacantEntry<alloc::string::String, (gix_hash::object_id::ObjectId, u32)>>::insert_entry
+   0.62%  libc.so.6    0x00000000001ae6c4
+   0.50%  libc.so.6    0x00000000001ae6f7
+   0.50%  libc.so.6    0x00000000001b7f06
+   0.37%  brygge       <uluru::LRUCache<gix_pack::cache::lru::_static::Entry, 64>>::lookup::<<gix_pack::cache::lru::_static::StaticLinkedList<64> as gix_pack::cache::DecodeEntry>::get::{closure#0}, (gix_object::Kind, usize)>
+```
+(sum of all 392 main-thread symbol rows: 76.97%.) `brygge encode git` re-reads and re-verifies the IR
+artifact (decompressing content, re-hashing it) before and during its own fast-import-style write to the
+`git` child — hence inflate/sha256/sha1_checked dominating here too, on an `encode` command.
+
+**Phase table, main thread (all 392 symbol rows):**
+
+| Phase | Share | Seconds |
+|---|---:|---:|
+| inflate | 25.32% | 21.85 s |
+| delta | 0.69% | 0.60 s |
+| object-id check | 13.35% | 11.52 s |
+| content hash | 12.39% | 10.69 s |
+| tree and diff | 0.10% | 0.09 s |
+| rename inference | 0.00% | 0.00 s |
+| revlog | 0.00% | 0.00 s |
+| IR build | 0.11% | 0.09 s |
+| artifact write | 0.10% | 0.09 s |
+| memory | 1.57% | 1.35 s |
+| other | 23.34% | 20.14 s |
+
+"other"'s top 5: `decode_with_opened` (2.54%) and four unresolved `libc.so.6` addresses (1.92%, 1.88%,
+1.86%, 1.45%) — same stripped-symbol-table situation as the two `decode` profiles.
+
+**`git` child process** (comm `git`, 1 tid, 22.39% / 19.32 s), top 5 — **unresolved**, named only by
+address (the system `git` binary's local symbol table is also stripped on this machine, same as `libc`):
+```
+   1.08%  git          0x00000000002390a4
+   0.80%  git          0x0000000000238e04
+   0.71%  git          0x00000000002398c3
+   0.67%  git          0x00000000004a5c42
+   0.38%  git          0x0000000000238e96
+```
