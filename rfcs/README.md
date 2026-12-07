@@ -64,13 +64,15 @@ RFC 017 (Extensibility) is done: Parts A and B in 0.6.0, Part C in 0.7.0, as des
 real size and shape: the shared tree, the ceilings re-expressed, the layout options) is done in 0.9.0.
 RFC 021 (Git submodules, carried as pinned references; contract 0.4.0's identity rule) is done in
 0.10.0. RFC 022 (Long runs: a clean stop by a silent watchdog, and progress on a terminal) is done in
-0.11.0. RFC 023 (Git LFS pointers, named) is done in 0.12.0. RFC 024 (Read what Git reads) is done in 0.13.0. Per the lifecycle policy, **the folder an RFC lives in is the source of truth for its state**. This
+0.11.0. RFC 023 (Git LFS pointers, named) is done in 0.12.0. RFC 024 (Read what Git reads) is done in 0.13.0. RFC 025 (The same bytes, sooner) is accepted for 0.14.0. Per the lifecycle policy, **the folder an RFC lives in is the source of truth for its state**. This
 table is the index the policy asks each project to keep, grouped by state as RFC 000 recommends. Update it
 in the same commit that moves an RFC between folders.
 
 ### Accepted
 
-None currently.
+| RFC | Scope | Handoff(s) |
+|---|---|---|
+| [025](accepted/025-the-same-bytes-sooner.md) | The same bytes, sooner (0.14.0): `decode hg` keeps the last revision it rebuilt, as Mercurial does; one bounded, ordered, parallel pattern (`brygge_ir::parallel`, `std` only) for reading artifacts, reading Git file contents and compressing; every output, refusal and first failure unchanged, byte for byte | `handoffs/025-the-same-bytes-sooner/` |
 
 ### Done
 
