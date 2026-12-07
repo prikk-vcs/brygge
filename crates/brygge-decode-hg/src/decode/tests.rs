@@ -1918,3 +1918,103 @@ fn the_branch_tip_is_the_tipmost_open_head_else_the_tipmost_head() {
     let t = tips(&[(3, "d", open), (5, "d", close_yes), (8, "e", true)]);
     assert_eq!((t["d"], t["e"]), (3, 8));
 }
+
+// ---- RFC 025 D-4: the parent-manifest reuse gives the same artifact bytes -------------------------
+
+/// A repository combining a named branch, a closed branch, a merge, and source-recorded copies both
+/// before and across the merge — no single existing fixture in this file covers all four, per the
+/// handoff for this check.
+fn build_reuse_fixture() -> Repo {
+    let r = Repo::new();
+    r.write("base.txt", "base\n");
+    r.write("keep.txt", "keep\n");
+    r.commit("1", "c0"); // rev 0
+
+    r.run(&["mv", "keep.txt", "renamed.txt"]);
+    r.commit("2", "rename on default"); // rev 1, a copy
+
+    r.run(&["branch", "feature"]);
+    r.write("feature.txt", "f1\n");
+    r.commit("3", "feature c0"); // rev 2
+
+    r.write("feature.txt", "f1 f2\n");
+    r.commit("4", "feature c1"); // rev 3, p1 = rev 2 (same-branch chain)
+
+    r.run(&["update", "1"]);
+    r.write("base.txt", "base, more\n");
+    r.commit("5", "default c1"); // rev 4, p1 = rev 1
+
+    r.run(&["update", "3"]);
+    r.run(&[
+        "commit",
+        "--close-branch",
+        "-d",
+        "6 0",
+        "-m",
+        "close feature",
+    ]); // rev 5, p1 = rev 3, closes feature
+
+    r.run(&["update", "4"]);
+    // `default` has only one head at this point; `feature`'s closed head (rev 5) must be named
+    // explicitly.
+    r.run(&["merge", "5", "--tool", ":other"]);
+    r.run(&["copy", "feature.txt", "copied.txt"]);
+    r.run(&[
+        "commit",
+        "-d",
+        "7 0",
+        "-m",
+        "merge feature into default, copy feature.txt",
+    ]); // rev 6, p1 = rev 4, p2 = rev 5 — a copy across the merge
+
+    r.write("base.txt", "base, even more\n");
+    r.commit("8", "default after merge"); // rev 7, p1 = rev 6 (reuse right after a merge)
+    r
+}
+
+#[test]
+fn reusing_the_parent_manifest_gives_the_same_artifact_bytes() {
+    if !hg_available() {
+        eprintln!("skipping: hg not on PATH");
+        return;
+    }
+    let r = build_reuse_fixture();
+    let with_reuse = super::decode_with_reuse(
+        r.path(),
+        &Options::default(),
+        &brygge_ir::Storage::Memory,
+        None,
+        true,
+    )
+    .expect("decode with the reuse and the kept revisions on");
+    let without_reuse = super::decode_with_reuse(
+        r.path(),
+        &Options::default(),
+        &brygge_ir::Storage::Memory,
+        None,
+        false,
+    )
+    .expect("decode with them off");
+    assert_eq!(
+        brygge_ir::to_bytes(&with_reuse),
+        brygge_ir::to_bytes(&without_reuse),
+        "the same artifact bytes, with or without RFC 025 D-4's parent-manifest reuse"
+    );
+    // The fixture is worth what it claims: a merge, a closed branch, and copies both before and across
+    // the merge.
+    assert!(
+        with_reuse.atoms.iter().any(|a| a.parents.len() == 2),
+        "a merge atom"
+    );
+    assert!(
+        with_reuse
+            .atoms
+            .iter()
+            .any(|a| a.source.extras.iter().any(|e| e.label == "close")),
+        "a closed-branch atom"
+    );
+    assert!(
+        with_reuse.atoms.iter().any(|a| !a.copies.is_empty()),
+        "a copy"
+    );
+}

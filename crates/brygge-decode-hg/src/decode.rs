@@ -86,11 +86,28 @@ fn decode_with(
     storage: &Storage,
     progress: Option<Sink>,
 ) -> Result<Ir, Error> {
+    decode_with_reuse(path, opts, storage, progress, true)
+}
+
+/// [`decode_with`]'s real body, with RFC 025 D-4's revision cache and parent-manifest reuse switched by
+/// `reuse` — never a public option, just a crate-private seam so tests can compare "on" against "off" on
+/// the same repository and assert the same artifact bytes. Every real caller takes `reuse: true`.
+fn decode_with_reuse(
+    path: &Path,
+    opts: &Options,
+    storage: &Storage,
+    progress: Option<Sink>,
+    reuse: bool,
+) -> Result<Ir, Error> {
     let (root, store) = locate(path)?;
     let encoding = check_requirements(&root, &store)?;
 
-    let changelog = Revlog::open(&store.join("00changelog.i"))?.keep_last_revision();
-    let manifest_log = Revlog::open(&store.join("00manifest.i"))?.keep_last_revision();
+    let mut changelog = Revlog::open(&store.join("00changelog.i"))?;
+    let mut manifest_log = Revlog::open(&store.join("00manifest.i"))?;
+    if reuse {
+        changelog = changelog.keep_last_revision();
+        manifest_log = manifest_log.keep_last_revision();
+    }
 
     // The published view (RFC 005 corrections handoff §1, D-4): only served changesets become atoms. It is
     // computed first because the repository's identity is taken from it (below). An empty repository has
@@ -176,6 +193,9 @@ fn decode_with(
     let served_total =
         u64::try_from(view.served.iter().filter(|&&s| s).count()).unwrap_or(u64::MAX);
     let mut served_done: u64 = 0;
+    // RFC 025 D-4: the last served changeset's revision and its already-parsed manifest, so the next
+    // changeset can reuse it as its parent manifest instead of re-reading and re-parsing it.
+    let mut prev: Option<(usize, BTreeMap<String, manifest::Entry>)> = None;
     for crev in 0..changelog.len() {
         if !view.served.get(crev).copied().unwrap_or(false) {
             continue;
@@ -209,11 +229,20 @@ fn decode_with(
         } else {
             usize::try_from(entry.p2).ok()
         };
-        let parent_manifest = match p1_rev {
-            None => BTreeMap::new(),
-            Some(p1) => {
-                let pcs = changelog::parse(&changelog.revision(p1)?)?;
-                manifest_of(&manifest_log, &manifest_node_to_rev, &pcs.manifest_node)?
+        // RFC 025 D-4: when p1 is the changeset this loop has just served, reuse its already-parsed
+        // manifest instead of re-reading and re-parsing it. No failure is lost: p1's changelog entry and
+        // manifest were already read, parsed and node-checked when p1 itself was decoded, in this same
+        // run — any fault at or before that point would have stopped the decode then.
+        let p1_is_prev = reuse && matches!(&prev, Some((prev_rev, _)) if Some(*prev_rev) == p1_rev);
+        let parent_manifest = if p1_is_prev {
+            prev.take().map_or_else(BTreeMap::new, |(_, m)| m)
+        } else {
+            match p1_rev {
+                None => BTreeMap::new(),
+                Some(p1) => {
+                    let pcs = changelog::parse(&changelog.revision(p1)?)?;
+                    manifest_of(&manifest_log, &manifest_node_to_rev, &pcs.manifest_node)?
+                }
             }
         };
 
@@ -233,6 +262,10 @@ fn decode_with(
             p2_rev,
             &view.served,
         )?;
+        // RFC 025 D-4: served, so this changeset's revision and already-parsed manifest become what the
+        // next served changeset reuses as its parent, if it is this one's child. Move it in; the map is
+        // never cloned.
+        prev = Some((crev, this_manifest));
         if unresolved > 0 {
             builder.note_loss(UNRESOLVED_COPIES_LABEL);
         }
