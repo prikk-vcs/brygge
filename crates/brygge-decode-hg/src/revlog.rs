@@ -115,12 +115,28 @@ impl Entry {
     }
 }
 
+/// A revlog's last fully rebuilt and node-verified revision, kept so that a later read of it — or a read
+/// whose delta chain passes through it — can skip the steps already done (RFC 025 D-4, Mercurial's own
+/// `_revisioncache`).
+struct Kept {
+    rev: usize,
+    /// The `Limits` ceiling this text was built under: a kept text skips the steps before it, so it is
+    /// used only under the ceiling it passed. Under any other `Limits`, today's path runs and nothing is
+    /// kept.
+    max_revision_bytes: u64,
+    text: Vec<u8>,
+}
+
 /// A parsed revlog: its index entries plus the buffers holding the data chunks.
 pub struct Revlog {
     entries: Vec<Entry>,
     inline: bool,
     index_buf: Vec<u8>,
     data_buf: Vec<u8>,
+    /// RFC 025 D-4: `Some` once [`Revlog::keep_last_revision`] turns the cache on (for the changelog and
+    /// the manifest log only); `None` means nothing is ever kept, exactly as today. A `RefCell` because
+    /// [`Revlog::revision_with`] takes `&self`; no `Revlog` is shared between threads in this crate today.
+    last: Option<std::cell::RefCell<Option<Kept>>>,
 }
 
 impl Revlog {
@@ -202,6 +218,7 @@ impl Revlog {
                 inline: false,
                 index_buf,
                 data_buf: Vec::new(),
+                last: None,
             });
         }
         let version = u32_be(&index_buf, 0)?;
@@ -223,7 +240,17 @@ impl Revlog {
             inline,
             index_buf,
             data_buf,
+            last: None,
         })
+    }
+
+    /// Turn on RFC 025 D-4's revision cache: after this, [`Revlog::revision_with`] keeps the last
+    /// revision it fully rebuilds and verifies, as Mercurial's own `_revisioncache` does. For the
+    /// changelog and the manifest log only — filelogs never call this (one per path, so their kept texts
+    /// would together grow with the working tree).
+    pub(crate) fn keep_last_revision(mut self) -> Self {
+        self.last = Some(std::cell::RefCell::new(None));
+        self
     }
 
     /// Parse one 64-byte index entry at `at`, given its revision number (rev 0 carries the version word
@@ -340,6 +367,15 @@ impl Revlog {
         self.revision_with(rev, &Limits::default())
     }
 
+    /// Like [`Revlog::revision`], with the resource ceilings given explicitly. RFC 025 D-4: when
+    /// [`Revlog::keep_last_revision`] has turned the cache on, a read that lands on, or whose delta chain
+    /// passes through, the last revision this revlog fully rebuilt and verified reuses that text instead
+    /// of rebuilding it — but only under the exact `Limits` it was built under; a different ceiling runs
+    /// today's path unchanged, and nothing is kept under it. The first failure met cannot change: the
+    /// kept text already passed every check up to and including its own point in the chain, so a fault
+    /// at or before that point would have stopped the decode when the kept revision was itself read.
+    /// Memory: at most one kept text per revlog, replaced each time a new revision is fully rebuilt and
+    /// verified — it never grows with the number of revisions read.
     pub(crate) fn revision_with(&self, rev: usize, limits: &Limits) -> Result<Vec<u8>, Error> {
         let e = self
             .entries
@@ -347,10 +383,24 @@ impl Revlog {
             .ok_or_else(|| read_err("revision out of range"))?;
         check_flags(e)?;
 
-        // Build the base chain from `rev` back to a full snapshot, guarding against cycles/over-length.
+        if let Some(text) = self.kept_text(rev, limits) {
+            self.verify_node(rev, &text)?;
+            return Ok(text);
+        }
+
+        // Build the base chain from `rev` back to a full snapshot, guarding against cycles/over-length —
+        // or back only to the kept revision, when the chain passes through it under the same ceiling,
+        // starting from a copy of its text and applying only the chain steps after it.
         let mut chain = Vec::new();
         let mut cur = rev;
+        let mut text: Vec<u8> = Vec::new();
+        let mut from_kept = false;
         loop {
+            if let Some(kept) = self.kept_text(cur, limits) {
+                text = kept;
+                from_kept = true;
+                break;
+            }
             chain.push(cur);
             let entry = self
                 .entries
@@ -368,17 +418,16 @@ impl Revlog {
         }
         chain.reverse();
 
-        let mut text: Vec<u8> = Vec::new();
         for (i, &r) in chain.iter().enumerate() {
             let raw = decompress(self.chunk(r)?, limits)?;
-            text = if i == 0 {
+            text = if !from_kept && i == 0 {
                 raw // the snapshot
             } else {
                 mpatch(&text, &raw, limits)?
             };
-            // RFC 010 CR-17: every step's reconstructed text — the snapshot and each intermediate delta
-            // application — must equal the length the index recorded for *that* revision. A mismatch is
-            // a malformed store (index/data disagree), not a resource ceiling.
+            // RFC 010 CR-17: every step's reconstructed text — the snapshot (or the kept revision) and
+            // each intermediate delta application — must equal the length the index recorded for *that*
+            // revision. A mismatch is a malformed store (index/data disagree), not a resource ceiling.
             let step_entry = self
                 .entries
                 .get(r)
@@ -388,7 +437,31 @@ impl Revlog {
             }
         }
         self.verify_node(rev, &text)?;
+
+        // RFC 025 D-4: only after the node check succeeds is the kept revision replaced with this one —
+        // a text that failed its node check is never kept.
+        if let Some(cell) = &self.last {
+            *cell.borrow_mut() = Some(Kept {
+                rev,
+                max_revision_bytes: limits.max_revision_bytes,
+                text: text.clone(),
+            });
+        }
         Ok(text)
+    }
+
+    /// The kept revision's text (RFC 025 D-4), when it is `rev`, under exactly `limits`'s ceiling. `None`
+    /// when nothing is kept yet, when the kept revision is a different one, or when it was kept under a
+    /// different `Limits`.
+    fn kept_text(&self, rev: usize, limits: &Limits) -> Option<Vec<u8>> {
+        let cell = self.last.as_ref()?;
+        let kept = cell.borrow();
+        let kept = kept.as_ref()?;
+        if kept.rev == rev && kept.max_revision_bytes == limits.max_revision_bytes {
+            Some(kept.text.clone())
+        } else {
+            None
+        }
     }
 
     /// The node of parent revision `parent` (`NULL_REV` → twenty zero bytes, Mercurial's null id).
@@ -514,6 +587,8 @@ fn check_flags(e: &Entry) -> Result<(), Error> {
 /// `ResourceLimit`, refused in [`ruzstd::decoding::FrameDecoder::init`] before any window buffer is
 /// allocated — never a bare `Read` error from exhausting memory.
 fn decompress(chunk: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
+    #[cfg(test)]
+    DECOMPRESS_CALLS.with(|c| c.set(c.get() + 1));
     let Some(&first) = chunk.first() else {
         return Ok(Vec::new());
     };
@@ -601,6 +676,21 @@ fn mpatch(base: &[u8], delta: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> 
         ));
     }
     Ok(out)
+}
+
+// Test-only instrumentation (RFC 025 D-4): how many times `decompress` has run on this thread, so a
+// test can show the revision cache does less decompression, not just the same amount rearranged.
+// Thread-local, not global: `cargo test` runs each `#[test]` on its own thread, so counts from one test
+// never leak into another running at the same time.
+#[cfg(test)]
+thread_local! {
+    static DECOMPRESS_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`decompress`] has run on this thread (RFC 025 D-4 test instrumentation).
+#[cfg(test)]
+pub(crate) fn decompress_calls() -> u64 {
+    DECOMPRESS_CALLS.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]

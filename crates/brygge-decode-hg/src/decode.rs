@@ -89,8 +89,8 @@ fn decode_with(
     let (root, store) = locate(path)?;
     let encoding = check_requirements(&root, &store)?;
 
-    let changelog = Revlog::open(&store.join("00changelog.i"))?;
-    let manifest_log = Revlog::open(&store.join("00manifest.i"))?;
+    let changelog = Revlog::open(&store.join("00changelog.i"))?.keep_last_revision();
+    let manifest_log = Revlog::open(&store.join("00manifest.i"))?.keep_last_revision();
 
     // The published view (RFC 005 corrections handoff §1, D-4): only served changesets become atoms. It is
     // computed first because the repository's identity is taken from it (below). An empty repository has

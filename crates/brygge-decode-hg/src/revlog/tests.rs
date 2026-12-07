@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{Limits, Revlog};
+use super::{Limits, Revlog, decompress_calls};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -823,5 +823,326 @@ fn only_a_real_not_found_of_the_index_says_not_found() {
         }
         std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- RFC 025 D-4: the revision cache (`keep_last_revision`) ---------------------------------------
+//
+// These tests build a real Mercurial repository with a long delta chain (400 one-line changes to a
+// 2,000-line file), so `keep_last_revision` has chains worth skipping through, and compare a cached
+// revlog's behavior against a fresh one with no cache at all.
+
+/// A tiny, deterministic, dependency-free PRNG (xorshift64) — used only to build test fixtures.
+struct Xorshift64(u64);
+
+impl Xorshift64 {
+    fn new(seed: u64) -> Self {
+        Self(seed | 1)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+}
+
+/// One line of fixed pseudo-random content (same seed, same bytes, every run) — long and incompressible
+/// enough that 2,000 of them push the filelog this builds past Mercurial's inline-to-split threshold
+/// (confirmed empirically: short or highly-repetitive filler compresses too well to do so).
+fn noisy_line(rng: &mut Xorshift64, i: usize) -> String {
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut s = format!("line {i:04} ");
+    for _ in 0..100 {
+        let idx = usize::try_from(rng.next_u64() % ALPHABET.len() as u64).unwrap();
+        s.push(char::from(ALPHABET[idx]));
+    }
+    s.push('\n');
+    s
+}
+
+/// A deterministic shuffle of `0..n` (Fisher-Yates over [`Xorshift64`]) — reproducible across runs.
+fn shuffled_order(n: usize, seed: u64) -> Vec<usize> {
+    let mut rng = Xorshift64::new(seed);
+    let mut order: Vec<usize> = (0..n).collect();
+    for i in (1..n.max(1)).rev() {
+        let j = usize::try_from(rng.next_u64() % (i as u64 + 1)).unwrap();
+        order.swap(i, j);
+    }
+    order
+}
+
+/// RFC 025 D-4: a repository whose `big.txt` filelog, and whose manifest log, both build a long p1
+/// delta chain under the default store (generaldelta, sparse-revlog) — the shape the revision cache is
+/// for — and whose `big.txt` filelog is specifically a **split** store (not inline), needed by the
+/// corruption test below. 199 untouched decoy files make the manifest itself large enough that
+/// Mercurial prefers deltas over repeated full snapshots for it, exactly as real repositories with many
+/// tracked files do (RFC 025's own evidence, tortoisehg-thg's manifest log). An initial commit writes
+/// every decoy file plus `big.txt` (2,000 lines of fixed pseudo-random content, long and incompressible
+/// enough to push its filelog past the inline-to-split threshold); 400 more commits each change exactly
+/// one line of `big.txt`, relative to the commit before it.
+fn build_long_chain_repo() -> Repo {
+    let r = Repo::new();
+    for i in 0..199usize {
+        r.write(&format!("f{i:03}.txt"), &format!("file {i} initial\n"));
+    }
+    let mut rng = Xorshift64::new(0x5EED_1234_0000_0001);
+    let mut lines: Vec<String> = (0..2000).map(|i| noisy_line(&mut rng, i)).collect();
+    r.write("big.txt", &lines.concat());
+    r.commit(
+        "1136239445",
+        "initial: 199 decoy files, and big.txt's 2000 lines",
+    );
+    for i in 0..400usize {
+        lines[i % 2000] = noisy_line(&mut rng, i);
+        r.write("big.txt", &lines.concat());
+        r.commit(&(1136239446 + i as u64).to_string(), &format!("change {i}"));
+    }
+    r
+}
+
+/// Whether the revlog at `index_path` is inline (data interleaved in the `.i`) or split (a separate
+/// `.d`), read the same way [`Revlog::from_bytes`] does: the inline flag bit of the first index word.
+fn is_inline(index_path: &Path) -> bool {
+    let buf = std::fs::read(index_path).unwrap();
+    if buf.len() < 4 {
+        return false;
+    }
+    let word = u32::from_be_bytes(buf[0..4].try_into().unwrap());
+    word & (1 << 16) != 0
+}
+
+#[test]
+fn keeping_the_last_revision_gives_the_same_texts_and_does_less_work() {
+    if !hg_available() {
+        eprintln!("skipping: hg not on PATH");
+        return;
+    }
+    let r = build_long_chain_repo();
+    let store = r.store();
+    let manifest_path = store.join("00manifest.i");
+    let filelog_path = store.join("data/big.txt.i");
+    assert!(
+        !is_inline(&filelog_path),
+        "the filelog must be a split store for the corruption test below to be meaningful"
+    );
+
+    for path in [&manifest_path, &filelog_path] {
+        let fresh = Revlog::open(path).expect("open fresh");
+        let cached = Revlog::open(path)
+            .expect("open cached")
+            .keep_last_revision();
+        let n = fresh.len();
+        assert!(
+            n > 400,
+            "{path:?}: expected a long chain, got {n} revisions"
+        );
+
+        let orders: Vec<Vec<usize>> = vec![
+            (0..n).collect(),
+            (0..n).rev().collect(),
+            shuffled_order(n, 0x1357_9bdf),
+        ];
+        for order in &orders {
+            for &rev in order {
+                let want = fresh.revision(rev).expect("fresh reconstruct");
+                let got = cached.revision(rev).expect("cached reconstruct");
+                assert_eq!(got, want, "{path:?}: revision {rev} differs in this order");
+            }
+        }
+    }
+
+    // The work is less: reading the manifest log's revisions in order, a cached revlog decompresses at
+    // most 2x its revision count, and strictly fewer times than a revlog with no cache at all.
+    let n = Revlog::open(&manifest_path).unwrap().len();
+
+    let fresh = Revlog::open(&manifest_path).unwrap();
+    let before = decompress_calls();
+    for rev in 0..n {
+        fresh.revision(rev).unwrap();
+    }
+    let without_cache = decompress_calls() - before;
+
+    let cached = Revlog::open(&manifest_path).unwrap().keep_last_revision();
+    let before = decompress_calls();
+    for rev in 0..n {
+        cached.revision(rev).unwrap();
+    }
+    let with_cache = decompress_calls() - before;
+
+    eprintln!(
+        "manifest decompress calls over {n} revisions, in order: without the cache {without_cache}, \
+         with it {with_cache}"
+    );
+    assert!(
+        with_cache <= 2 * n as u64,
+        "at most 2 decompress calls per revision reading in order, got {with_cache} over {n} revisions"
+    );
+    assert!(
+        with_cache < without_cache,
+        "the cache must do less work: {with_cache} is not less than {without_cache}"
+    );
+}
+
+/// The first error met reading `order` through `rl`, as text (its [`crate::Error`]'s `Debug` form
+/// carries both its kind and its message) — `None` if every read in `order` succeeds.
+fn first_error(rl: &Revlog, order: &[usize]) -> Option<String> {
+    for &rev in order {
+        if let Err(e) = rl.revision(rev) {
+            return Some(format!("{e:?}"));
+        }
+    }
+    None
+}
+
+#[test]
+fn keeping_the_last_revision_fails_the_same_way_as_a_fresh_revlog() {
+    if !hg_available() {
+        eprintln!("skipping: hg not on PATH");
+        return;
+    }
+    let r = build_long_chain_repo();
+    let store = r.store();
+    let filelog_path = store.join("data/big.txt.i");
+    assert!(!is_inline(&filelog_path), "the filelog must be split");
+
+    // Corrupt one byte near the middle of a delta chunk at revision j, near the middle of the whole
+    // revlog, in a throwaway copy — the original repository is left alone for the ceiling check below.
+    let dir = unique_dir("h-revision-cache-corrupt");
+    let corrupt_i = dir.join("big.txt.i");
+    let corrupt_d = dir.join("big.txt.d");
+    std::fs::copy(&filelog_path, &corrupt_i).unwrap();
+    std::fs::copy(store.join("data/big.txt.d"), &corrupt_d).unwrap();
+
+    let n = Revlog::open(&corrupt_i).unwrap().len();
+    let j = n / 2;
+    let (data_pos, comp_len) = {
+        let rl = Revlog::open(&corrupt_i).unwrap();
+        let e = rl.entry(j).unwrap();
+        (e.data_pos, e.comp_len)
+    };
+    assert!(
+        comp_len > 2,
+        "revision {j}'s stored chunk is too small to corrupt meaningfully"
+    );
+    let mut data = std::fs::read(&corrupt_d).unwrap();
+    let at = data_pos + comp_len / 2;
+    data[at] ^= 0xFF;
+    std::fs::write(&corrupt_d, &data).unwrap();
+
+    for order in [
+        (0..n).collect::<Vec<usize>>(),
+        (0..n).rev().collect::<Vec<usize>>(),
+    ] {
+        let fresh = Revlog::open(&corrupt_i).unwrap();
+        let cached = Revlog::open(&corrupt_i).unwrap().keep_last_revision();
+        let want = first_error(&fresh, &order);
+        let got = first_error(&cached, &order);
+        assert!(
+            want.is_some(),
+            "corrupting revision {j} must make some read in this order fail"
+        );
+        assert_eq!(
+            got, want,
+            "the first error met must be the same with or without the cache"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Another ceiling never uses the kept text: on the pristine (uncorrupted) repository, keep
+    // revision k under the default ceiling, then read k+1 under a ceiling too small for it. It must
+    // fail with the same `ResourceLimit` as a revlog that never kept anything.
+    let k = n / 2;
+    let small = Limits {
+        max_revision_bytes: 1024,
+    };
+    let cached = Revlog::open(&filelog_path).unwrap().keep_last_revision();
+    cached
+        .revision_with(k, &Limits::default())
+        .expect("keep revision k under the default ceiling");
+    let cached_err = cached
+        .revision_with(k + 1, &small)
+        .expect_err("k+1's full text is far over 1024 bytes");
+    let fresh = Revlog::open(&filelog_path).unwrap();
+    let fresh_err = fresh
+        .revision_with(k + 1, &small)
+        .expect_err("the same ceiling refuses a fresh revlog identically");
+    match (&cached_err, &fresh_err) {
+        (
+            crate::Error::ResourceLimit {
+                what: w1,
+                ceiling: c1,
+            },
+            crate::Error::ResourceLimit {
+                what: w2,
+                ceiling: c2,
+            },
+        ) => {
+            assert_eq!(w1, w2);
+            assert_eq!(c1, c2);
+        }
+        other => panic!("expected matching ResourceLimit errors, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_node_check_failure_is_never_kept_and_does_not_poison_the_next_read() {
+    // Two revisions whose stored text decompresses cleanly (so neither a decompression error nor a
+    // CR-17 length mismatch gets in the way) but whose node does not match it — isolating the "failed
+    // its node check" case from the general "same failure" case above, which corrupts the stored bytes
+    // themselves.
+    let dir = unique_dir("node-check-never-kept");
+    let (path, _) = write_revlog(
+        &dir,
+        "bad",
+        &[
+            HandRev::honest(b"root\n", -1, -1),
+            HandRev {
+                stored: b"tampered one\n",
+                hashed: b"original one\n",
+                p1: 0,
+                p2: -1,
+                flags: 0,
+            },
+            HandRev {
+                stored: b"tampered two\n",
+                hashed: b"original two\n",
+                p1: 1,
+                p2: -1,
+                flags: 0,
+            },
+        ],
+    );
+    let cached = Revlog::open(&path).unwrap().keep_last_revision();
+    let fresh = Revlog::open(&path).unwrap();
+
+    let j = 1;
+    let cached_err = cached
+        .revision(j)
+        .expect_err("revision j's node does not match");
+    let fresh_err = fresh
+        .revision(j)
+        .expect_err("the same mismatch on a fresh revlog");
+    assert_eq!(
+        format!("{cached_err:?}"),
+        format!("{fresh_err:?}"),
+        "reading j fails the same way with or without the cache"
+    );
+
+    let cached_err = cached
+        .revision(j + 1)
+        .expect_err("revision j+1's node does not match either");
+    let fresh_err = fresh
+        .revision(j + 1)
+        .expect_err("the same mismatch on a fresh revlog");
+    assert_eq!(
+        format!("{cached_err:?}"),
+        format!("{fresh_err:?}"),
+        "reading j+1 afterwards fails exactly as it does on a fresh revlog — j's failed node check kept \
+         nothing that could have changed this"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
