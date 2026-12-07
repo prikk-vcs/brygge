@@ -29,6 +29,7 @@ pub mod content;
 pub mod honesty;
 pub mod lfs;
 pub mod model;
+pub mod parallel;
 pub mod progress;
 pub mod restamp;
 pub mod status;
