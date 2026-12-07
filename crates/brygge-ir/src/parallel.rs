@@ -137,6 +137,11 @@ where
 /// Re-raises a worker's panic from `f`, on the calling thread, once the sink reaches that item's
 /// position (see above). Also panics if a worker thread itself panics outside the `f` call it is given
 /// (an internal error in this function, never caused by a caller's `f`).
+///
+/// **Allocation (review 270):** a caller allocates each item's large buffers on the calling thread, when it
+/// gathers the item and states its weight, and `f` fills them without growing them. A large buffer allocated
+/// inside a worker is freed later into that worker's own allocator arena, which can keep it reserved, so the
+/// process's peak would exceed the windows' own bytes.
 pub fn ordered_map_with<T, R, E, I, F, S>(
     workers: usize,
     items: I,

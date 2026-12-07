@@ -1056,11 +1056,12 @@ struct FrameFields {
 }
 
 /// One blob frame, gathered and ready for [`parallel::ordered_map_with`]: `Inflate` when its
-/// decompressed and stored bytes together fit in one window, so a worker may hold both at once;
-/// `Stream` otherwise — too large for that, read exactly as every frame always was before RFC 025 D-3,
-/// on the calling thread.
+/// decompressed and stored bytes together fit in one window, so a worker may hold both at once —
+/// its output buffer, sized by `raw_len`, is allocated here on the calling thread (review 270), not
+/// inside the worker that fills it; `Stream` otherwise — too large for that, read exactly as every
+/// frame always was before RFC 025 D-3, on the calling thread.
 enum FrameItem {
-    Inflate(FrameFields),
+    Inflate(FrameFields, Vec<u8>),
     Stream(FrameFields),
 }
 
@@ -1138,18 +1139,21 @@ impl<R: Read> BlobFramePuller<'_, R> {
         };
         if raw_len.saturating_add(stored_len) <= self.window {
             let weight = raw_len.saturating_add(stored_len);
-            Ok((FrameItem::Inflate(fields), weight))
+            let bytes = Vec::with_capacity(usize::try_from(raw_len).unwrap_or(0));
+            Ok((FrameItem::Inflate(fields, bytes), weight))
         } else {
             Ok((FrameItem::Stream(fields), stored_len))
         }
     }
 }
 
-/// [`FrameItem::Inflate`]'s worker-side half (RFC 025 D-3): inflate the frame's stored bytes into one
-/// allocation sized by `raw_len` — bounded, because `raw_len` was already checked against the packing
-/// plan and is at most the window — feeding the same chunks to a fresh [`BlobBoundaryWalker`] for this
-/// frame's own range. `FrameItem::Stream` passes through unchanged: its inflate still happens on the
-/// calling thread, in the sink below, exactly as before RFC 025 D-3.
+/// [`FrameItem::Inflate`]'s worker-side half (RFC 025 D-3): inflate the frame's stored bytes into the
+/// buffer [`BlobFramePuller::pull`] already allocated on the calling thread, sized by `raw_len` —
+/// bounded, because `raw_len` was already checked against the packing plan and is at most the window —
+/// feeding the same chunks to a fresh [`BlobBoundaryWalker`] for this frame's own range. Inflate
+/// produces exactly `raw_len` bytes, so the buffer never reallocates (review 270). `FrameItem::Stream`
+/// passes through unchanged: its inflate still happens on the calling thread, in the sink below, exactly
+/// as before RFC 025 D-3.
 fn inflate_frame_item(
     item: FrameItem,
     table_ids: &[BlobId],
@@ -1157,9 +1161,8 @@ fn inflate_frame_item(
 ) -> Result<FrameOutcome> {
     match item {
         FrameItem::Stream(fields) => Ok(FrameOutcome::Stream(fields)),
-        FrameItem::Inflate(fields) => {
+        FrameItem::Inflate(fields, mut bytes) => {
             let mut walker = BlobBoundaryWalker::new(table_ids, table_lens, fields.range.clone());
-            let mut bytes = Vec::with_capacity(usize::try_from(fields.raw_len).unwrap_or(0));
             frame::inflate_streamed(fields.codec, &fields.stored, fields.raw_len, |chunk| {
                 walker.feed(chunk);
                 bytes.extend_from_slice(chunk);
@@ -1206,9 +1209,10 @@ fn insert_frame_index(
 /// forward exactly once — metadata's bytes are kept (metadata has always been held whole, and each of
 /// its frames is capped at 1 MiB by the fixed-chunking rule, checked before it is inflated). The blob
 /// frames are read, checked, and inflated through [`parallel::ordered_map_with`] (RFC 025 D-3): a frame
-/// whose decompressed and stored bytes together fit in `window` is inflated by a worker into one
-/// allocation no larger than its own `raw_len` (bounded, because `raw_len` is checked against the
-/// packing plan *before* any inflate — review 099 R-1, unchanged); a frame that does not fit is streamed
+/// whose decompressed and stored bytes together fit in `window` gets one output allocation, sized by its
+/// own `raw_len`, made on the calling thread when the frame is gathered and weighed — a worker only
+/// fills it (review 270; bounded, because `raw_len` is checked against the packing plan *before* any
+/// inflate — review 099 R-1, unchanged); a frame that does not fit is streamed
 /// through a fixed 64 KiB buffer ([`frame::inflate_streamed`]) on the calling thread, exactly as every
 /// frame always was before this. Either way, a frame's decompressed bytes are hashed against both the
 /// overall digest and whichever blob(s) they belong to ([`BlobBoundaryWalker`]), and then dropped — only
