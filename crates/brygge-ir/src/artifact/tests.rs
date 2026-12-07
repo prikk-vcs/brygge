@@ -1930,6 +1930,212 @@ fn parallel_blob_frame_compression_is_byte_identical_to_the_serial_writer() {
     assert_eq!(decoded.ir, ir);
 }
 
+// ---- RFC 025 D-3: verify reads frames in parallel ----------------------------------------------
+
+/// About 40 blobs, 1 KiB up to 3 MiB: most are small enough to pack several per frame, one is over
+/// [`frame::FRAME_CAP`] (its own frame, read on the calling thread at a small window, in a worker at
+/// [`VERIFY_WINDOW`]), and one is a Git LFS pointer. Returns the `Ir` plus that pointer blob's id.
+fn verify_window_ir() -> (Ir, BlobId) {
+    let mut b = IrBuilder::new(provenance());
+    let mut ops = Vec::new();
+    for i in 0..38u64 {
+        let mut content = format!("verify window blob {i}, ").into_bytes();
+        content.resize(1024 + i as usize * 20 * 1024, b'.');
+        let blob = b.add_blob(content).unwrap();
+        ops.push(PathOp::Add {
+            path: format!("packed-{i:03}"),
+            content: Content::blob(blob, 0o100_644),
+            status: EpistemicStatus::Stated,
+        });
+    }
+    let large = b.add_blob(vec![7u8; 3 * 1024 * 1024]).unwrap();
+    ops.push(PathOp::Add {
+        path: "large".to_string(),
+        content: Content::blob(large, 0o100_644),
+        status: EpistemicStatus::Stated,
+    });
+    let pointer_bytes = format!(
+        "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12345\n",
+        "a".repeat(64)
+    )
+    .into_bytes();
+    let pointer = b.add_blob(pointer_bytes).unwrap();
+    ops.push(PathOp::Add {
+        path: "pointer.bin".to_string(),
+        content: Content::blob(pointer, 0o100_644),
+        status: EpistemicStatus::Stated,
+    });
+    b.add_atom(AtomDraft {
+        parents: vec![],
+        ops,
+        copies: vec![],
+        metadata: MetadataClaims::default(),
+        source: SourceIdentity {
+            kind: SourceKind::Git,
+            repo_id: b"repo".to_vec(),
+            atom_id: b"c1".to_vec(),
+            signatures: Vec::new(),
+            extras: Vec::new(),
+        },
+        status: EpistemicStatus::Stated,
+    })
+    .unwrap();
+    (b.finish().unwrap(), pointer)
+}
+
+#[test]
+fn verify_parallel_matches_serial_across_workers_and_windows() {
+    let (ir, pointer_id) = verify_window_ir();
+    let bytes = to_bytes(&ir);
+    let order = store_order(&ir);
+    let reference = read_from_with(std::io::Cursor::new(bytes.clone()), 1, VERIFY_WINDOW).unwrap();
+    assert!(order.len() > 35, "this fixture should have about 40 blobs");
+    assert!(order.contains(&pointer_id));
+
+    for &workers_n in &[1usize, 2, 8] {
+        for &window in &[64 * 1024u64, 8 * 1024 * 1024] {
+            let decoded =
+                read_from_with(std::io::Cursor::new(bytes.clone()), workers_n, window).unwrap();
+            assert_eq!(
+                decoded.digest, reference.digest,
+                "workers={workers_n} window={window}"
+            );
+            assert_eq!(
+                decoded.contract, reference.contract,
+                "workers={workers_n} window={window}"
+            );
+            assert_eq!(
+                decoded.skipped_non_critical_fields, reference.skipped_non_critical_fields,
+                "workers={workers_n} window={window}"
+            );
+            assert_eq!(
+                decoded.ir.encode_metadata(),
+                reference.ir.encode_metadata(),
+                "workers={workers_n} window={window}"
+            );
+            for id in &order {
+                assert_eq!(
+                    decoded.ir.content.get(id).unwrap(),
+                    reference.ir.content.get(id).unwrap(),
+                    "blob {id:?}: workers={workers_n} window={window}"
+                );
+                assert_eq!(
+                    decoded.ir.content.is_lfs_pointer(id),
+                    reference.ir.content.is_lfs_pointer(id),
+                    "blob {id:?}: workers={workers_n} window={window}"
+                );
+            }
+            assert!(decoded.ir.content.is_lfs_pointer(&pointer_id));
+        }
+    }
+}
+
+#[test]
+fn verify_parallel_prefers_digest_mismatch_over_a_content_mismatch_it_also_finds() {
+    let ir = build();
+    for &workers_n in &[1usize, 8] {
+        let (mut bytes, .., blob_stored_start) = container_v3_all_stored(&ir);
+        assert!(bytes.len() > blob_stored_start);
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        match read_from_with(std::io::Cursor::new(bytes), workers_n, VERIFY_WINDOW) {
+            Err(Error::DigestMismatch) => {}
+            other => panic!("expected DigestMismatch, got {other:?} (workers={workers_n})"),
+        }
+    }
+}
+
+/// RFC 025 D-3: a hand-built artifact whose blob table has 5 blobs, each exactly [`frame::FRAME_CAP`]
+/// (1 MiB) — the exact-cap packing rule (the next blob can never join a frame already at the cap)
+/// gives each its own frame, so "blob frame 1" and "blob frame 4" are unambiguous. Metadata is
+/// `build()`'s own; its blob references are unrelated and never reached, because both injected faults
+/// are refused before metadata is ever decoded.
+fn first_failure_fixture() -> Vec<u8> {
+    let ir = build();
+    let meta_bytes = ir.encode_metadata();
+
+    let blob_len = usize::try_from(frame::FRAME_CAP).unwrap();
+    let raws: Vec<Vec<u8>> = (0..5u8).map(|i| vec![i + 1; blob_len]).collect();
+    let ids: Vec<BlobId> = raws.iter().map(|r| BlobId::of(r)).collect();
+
+    let mut version = CanonWriter::new();
+    version.uvarint(0);
+    version.uvarint(4);
+    version.uvarint(0);
+
+    let mut hasher = Sha256::new();
+    hasher.update(version.as_bytes());
+    hasher.update(canon::uvarint_value(meta_bytes.len() as u64));
+    hasher.update(&meta_bytes);
+    hasher.update(canon::uvarint_value(ids.len() as u64));
+    for (id, raw) in ids.iter().zip(raws.iter()) {
+        hasher.update(id.as_bytes());
+        hasher.update(canon::uvarint_value(raw.len() as u64));
+    }
+    for raw in &raws {
+        hasher.update(raw);
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+
+    let mut out = MAGIC.to_vec();
+    out.push(FORMAT);
+    out.extend_from_slice(version.as_bytes());
+    out.extend_from_slice(&digest);
+    write_frames(
+        &mut out,
+        &meta_bytes,
+        &frame::fixed_chunk_lens(meta_bytes.len() as u64),
+        false,
+    )
+    .unwrap();
+    out.extend_from_slice(&canon::uvarint_value(ids.len() as u64));
+    for (id, raw) in ids.iter().zip(raws.iter()) {
+        out.extend_from_slice(id.as_bytes());
+        out.extend_from_slice(&canon::uvarint_value(raw.len() as u64));
+    }
+    out.extend_from_slice(&canon::uvarint_value(5)); // nframes_blob
+
+    write_one_frame(&mut out, &raws[0], false).unwrap();
+
+    // Frame 1: a real DEFLATE frame, then its stored bytes truncated by half — the compressed stream
+    // can never reach `raw_len`, so inflating it fails with `Error::Decode`, before any digest is even
+    // attempted (the format's own precedence: "a frame that does not inflate").
+    let (codec1, stored1) = frame::compress_frame(&raws[1]);
+    assert_eq!(
+        codec1,
+        frame::Codec::Deflate,
+        "a uniform-byte blob must compress smaller than stored"
+    );
+    let truncated1 = &stored1[..stored1.len() / 2];
+    out.extend_from_slice(&canon::uvarint_value(codec1.to_u64()));
+    out.extend_from_slice(&canon::uvarint_value(raws[1].len() as u64));
+    out.extend_from_slice(&canon::uvarint_value(truncated1.len() as u64));
+    out.extend_from_slice(truncated1);
+
+    write_one_frame(&mut out, &raws[2], false).unwrap();
+    write_one_frame(&mut out, &raws[3], false).unwrap();
+
+    // Frame 4: a `raw_len` that disagrees with the packing plan (`blob_len`) — refused by the header
+    // check alone, before its own stored bytes are even read, so none are written here.
+    out.extend_from_slice(&canon::uvarint_value(0)); // codec: stored (never reached either way)
+    out.extend_from_slice(&canon::uvarint_value(blob_len as u64 + 1));
+
+    out
+}
+
+#[test]
+fn verify_parallel_frame1s_inflate_error_wins_over_frame4s_plan_mismatch() {
+    for &workers_n in &[1usize, 8] {
+        let bytes = first_failure_fixture();
+        match read_from_with(std::io::Cursor::new(bytes), workers_n, VERIFY_WINDOW) {
+            Err(Error::Decode(_)) => {}
+            other => panic!(
+                "expected frame 1's inflate error (Decode), got {other:?} (workers={workers_n})"
+            ),
+        }
+    }
+}
+
 // ---- RFC 018 D-5: transform records (batch T) --------------------------------------------------
 
 /// A two-record transform chain exercising every shape §8's proof asks for in one fixture:

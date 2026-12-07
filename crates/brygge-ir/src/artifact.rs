@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 use crate::canon::{self, CanonReader, CanonWriter};
 use crate::content::{BlobId, ContentStore};
 use crate::model::{AtomId, ChangedPart, Content, Ir, LossClass};
+use crate::parallel;
 use crate::status::EpistemicStatus;
 use crate::version::{self, ContractVersion};
 use crate::{Error, Result};
@@ -41,6 +42,11 @@ use frame::FrameLoc;
 const MAGIC: &[u8; 8] = b"BRYGGEIR";
 const PRE_RELEASE_FORMAT: u8 = 1;
 const FORMAT: u8 = 2;
+
+/// RFC 025 D-3: the most decompressed and stored frame bytes [`read_from`] holds in one window of
+/// [`parallel::ordered_map_with`]. At most three windows exist at once (`parallel`'s own bound), so this
+/// pass's own memory grows with `workers() × VERIFY_WINDOW`, never with the artifact's size.
+const VERIFY_WINDOW: u64 = 8 * 1024 * 1024;
 
 /// The result of decoding an artifact: the [`Ir`] plus how many fields from a newer contract minor were
 /// skipped (RFC 011 §2.2 rule 9). The count is informational: a skipped field was non-critical, so it
@@ -860,7 +866,18 @@ fn from_bytes_v3(
 /// # Errors
 /// As [`from_bytes`]; [`Error::ArtifactChanged`] is never returned by this call itself (it can only
 /// come from a later [`crate::content::ContentStore::get`] on the `Ir` this returns).
-pub fn read_from<R: Read + Seek + std::fmt::Debug + 'static>(mut r: R) -> Result<Decoded> {
+pub fn read_from<R: Read + Seek + std::fmt::Debug + 'static>(r: R) -> Result<Decoded> {
+    read_from_with(r, parallel::workers(), VERIFY_WINDOW)
+}
+
+/// [`read_from`], with the worker count and window explicit (RFC 025 D-3) — tests use this to compare
+/// worker counts and window sizes directly; [`read_from`] itself always passes [`parallel::workers()`]
+/// and [`VERIFY_WINDOW`].
+fn read_from_with<R: Read + Seek + std::fmt::Debug + 'static>(
+    mut r: R,
+    workers: usize,
+    window: u64,
+) -> Result<Decoded> {
     let total = r.seek(SeekFrom::End(0)).map_err(Error::io)?;
     r.seek(SeekFrom::Start(0)).map_err(Error::io)?;
     let mut sr = sequential::SeqReader::new(r, total);
@@ -904,7 +921,7 @@ pub fn read_from<R: Read + Seek + std::fmt::Debug + 'static>(mut r: R) -> Result
     if minor == 2 {
         read_from_v2(sr, &version_bytes, stored_digest, found)
     } else {
-        read_from_v3(sr, &version_bytes, stored_digest, found)
+        read_from_v3(sr, &version_bytes, stored_digest, found, workers, window)
     }
 }
 
@@ -1024,23 +1041,186 @@ fn read_body_v2<R: Read>(sr: &mut sequential::SeqReader<R>) -> Result<BodyV2> {
     })
 }
 
+/// One blob frame's planned read (RFC 025 D-3), gathered on the calling thread — the frame's own
+/// header fields plus its stored bytes, already read and bounds-checked, and the half-open range of
+/// blob-table indices ([`canonical_frame_plan`](frame::canonical_frame_plan)) it covers.
+struct FrameFields {
+    frame_index: usize,
+    codec: frame::Codec,
+    raw_len: u64,
+    stored_len: u64,
+    stored_offset: u64,
+    stored: Vec<u8>,
+    range: std::ops::Range<usize>,
+}
+
+/// One blob frame, gathered and ready for [`parallel::ordered_map_with`]: `Inflate` when its
+/// decompressed and stored bytes together fit in one window, so a worker may hold both at once;
+/// `Stream` otherwise — too large for that, read exactly as every frame always was before RFC 025 D-3,
+/// on the calling thread.
+enum FrameItem {
+    Inflate(FrameFields),
+    Stream(FrameFields),
+}
+
+/// [`FrameItem::Inflate`]'s result: the frame's full decompressed bytes (so the calling thread can hash
+/// them into the logical-stream digest without inflating twice), [`BlobBoundaryWalker::finish`]'s own
+/// findings, and the frame's fields needed to record it afterward.
+struct InflatedFrame {
+    bytes: Vec<u8>,
+    mismatches: Vec<usize>,
+    pointers: Vec<BlobId>,
+    frame_index: usize,
+    codec: frame::Codec,
+    raw_len: u64,
+    stored_len: u64,
+    stored_offset: u64,
+    range: std::ops::Range<usize>,
+}
+
+/// One blob frame's outcome, handed back to the calling thread in frame order.
+enum FrameOutcome {
+    Inflated(InflatedFrame),
+    Stream(FrameFields),
+}
+
+/// Pulls each blob frame's header and stored bytes from `sr`, in frame order — the one part of the
+/// blob-frame pass that must stay on the calling thread, since a [`sequential::SeqReader`] reads
+/// forward once and is never shared. Checks each frame exactly as the pass always has, before deciding
+/// whether it is light enough to inflate in a worker.
+struct BlobFramePuller<'a, R> {
+    sr: &'a mut sequential::SeqReader<R>,
+    plan: std::iter::Enumerate<std::vec::IntoIter<(u64, std::ops::Range<usize>)>>,
+    window: u64,
+}
+
+impl<R: Read> Iterator for BlobFramePuller<'_, R> {
+    type Item = Result<(FrameItem, u64)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (frame_index, (expected_raw_len, range)) = self.plan.next()?;
+        Some(self.pull(frame_index, expected_raw_len, range))
+    }
+}
+
+impl<R: Read> BlobFramePuller<'_, R> {
+    fn pull(
+        &mut self,
+        frame_index: usize,
+        expected_raw_len: u64,
+        range: std::ops::Range<usize>,
+    ) -> Result<(FrameItem, u64)> {
+        let codec = frame::Codec::from_u64(self.sr.uvarint_raw()?)?;
+        let raw_len = self.sr.uvarint_raw()?;
+        if raw_len != expected_raw_len {
+            return Err(Error::NonCanonical(format!(
+                "blob frame {frame_index}: raw_len {raw_len} does not match the packing rule's \
+                 {expected_raw_len}"
+            )));
+        }
+        let stored_len = self.sr.uvarint_len_raw()?;
+        let stored_offset = self.sr.position();
+        let stored = self.sr.raw(
+            usize::try_from(stored_len)
+                .map_err(|_| Error::Decode("frame too large".to_string()))?,
+            "blob frame",
+        )?;
+        frame::check_frame_bounds(codec, stored.len() as u64, raw_len)?;
+        let fields = FrameFields {
+            frame_index,
+            codec,
+            raw_len,
+            stored_len,
+            stored_offset,
+            stored,
+            range,
+        };
+        if raw_len.saturating_add(stored_len) <= self.window {
+            let weight = raw_len.saturating_add(stored_len);
+            Ok((FrameItem::Inflate(fields), weight))
+        } else {
+            Ok((FrameItem::Stream(fields), stored_len))
+        }
+    }
+}
+
+/// [`FrameItem::Inflate`]'s worker-side half (RFC 025 D-3): inflate the frame's stored bytes into one
+/// allocation sized by `raw_len` — bounded, because `raw_len` was already checked against the packing
+/// plan and is at most the window — feeding the same chunks to a fresh [`BlobBoundaryWalker`] for this
+/// frame's own range. `FrameItem::Stream` passes through unchanged: its inflate still happens on the
+/// calling thread, in the sink below, exactly as before RFC 025 D-3.
+fn inflate_frame_item(
+    item: FrameItem,
+    table_ids: &[BlobId],
+    table_lens: &[u64],
+) -> Result<FrameOutcome> {
+    match item {
+        FrameItem::Stream(fields) => Ok(FrameOutcome::Stream(fields)),
+        FrameItem::Inflate(fields) => {
+            let mut walker = BlobBoundaryWalker::new(table_ids, table_lens, fields.range.clone());
+            let mut bytes = Vec::with_capacity(usize::try_from(fields.raw_len).unwrap_or(0));
+            frame::inflate_streamed(fields.codec, &fields.stored, fields.raw_len, |chunk| {
+                walker.feed(chunk);
+                bytes.extend_from_slice(chunk);
+                Ok(())
+            })?;
+            let (mismatches, pointers) = walker.finish();
+            Ok(FrameOutcome::Inflated(InflatedFrame {
+                bytes,
+                mismatches,
+                pointers,
+                frame_index: fields.frame_index,
+                codec: fields.codec,
+                raw_len: fields.raw_len,
+                stored_len: fields.stored_len,
+                stored_offset: fields.stored_offset,
+                range: fields.range,
+            }))
+        }
+    }
+}
+
+/// Records one blob frame's blobs in the on-demand read index, exactly as the pass always has: each
+/// blob-table index in `range` gets `(frame_index, offset_in_frame, length)`, in table order.
+fn insert_frame_index(
+    index: &mut BTreeMap<BlobId, (usize, u64, u64)>,
+    table_ids: &[BlobId],
+    table_lens: &[u64],
+    frame_index: usize,
+    range: std::ops::Range<usize>,
+) -> Result<()> {
+    let mut offset_in_frame = 0u64;
+    for i in range {
+        let id = *table_ids
+            .get(i)
+            .ok_or_else(|| Error::Invariant("blob table index out of range".to_string()))?;
+        let len = *table_lens.get(i).unwrap_or(&0);
+        index.insert(id, (frame_index, offset_in_frame, len));
+        offset_in_frame += len;
+    }
+    Ok(())
+}
+
 /// [`read_from`] over a **contract 0.3.0 or 0.4.0** artifact (RFC 018 D-1, RFC 021 D-2): streams
-/// forward exactly once, inflating each frame through a fixed 64 KiB buffer
-/// ([`frame::inflate_streamed`]) to feed the
-/// logical-stream digest — metadata's bytes are kept (metadata has always been held whole, and each of
-/// its frames is capped at 1 MiB by the fixed-chunking rule, checked before it is inflated); a blob
-/// frame's decompressed bytes are hashed, chunk by chunk, against both the overall digest and whichever
-/// blob(s) the chunk belongs to ([`BlobBoundaryWalker`]), and then dropped — only the frame's own
-/// `FrameLoc` and each blob's `(frame, offset, length)` are kept. So the pass's own memory is bounded by
-/// 64 KiB of inflate output at a time, not by any frame's declared size, however large (review 099 R-1 —
-/// the gap this closes: a `raw_len` is checked against the packing plan, known from the blob table read
-/// before it, *before* that frame is inflated at all, and no allocation anywhere in this pass is sized
-/// by an unchecked `raw_len`).
+/// forward exactly once — metadata's bytes are kept (metadata has always been held whole, and each of
+/// its frames is capped at 1 MiB by the fixed-chunking rule, checked before it is inflated). The blob
+/// frames are read, checked, and inflated through [`parallel::ordered_map_with`] (RFC 025 D-3): a frame
+/// whose decompressed and stored bytes together fit in `window` is inflated by a worker into one
+/// allocation no larger than its own `raw_len` (bounded, because `raw_len` is checked against the
+/// packing plan *before* any inflate — review 099 R-1, unchanged); a frame that does not fit is streamed
+/// through a fixed 64 KiB buffer ([`frame::inflate_streamed`]) on the calling thread, exactly as every
+/// frame always was before this. Either way, a frame's decompressed bytes are hashed against both the
+/// overall digest and whichever blob(s) they belong to ([`BlobBoundaryWalker`]), and then dropped — only
+/// the frame's own `FrameLoc` and each blob's `(frame, offset, length)` are kept. So the pass's own
+/// memory, across at most three windows held at once ([`parallel`]'s own bound), is bounded by `workers
+/// × window`, never by an artifact's total size or by any one frame's declared size, however large.
 fn read_from_v3<R: Read + Seek + std::fmt::Debug + 'static>(
     mut sr: sequential::SeqReader<R>,
     version_bytes: &[u8],
     stored_digest: [u8; 32],
     found: ContractVersion,
+    workers: usize,
+    window: u64,
 ) -> Result<Decoded> {
     let mut hasher = Sha256::new();
     hasher.update(version_bytes);
@@ -1095,48 +1275,63 @@ fn read_from_v3<R: Read + Seek + std::fmt::Debug + 'static>(
     let mut index: BTreeMap<BlobId, (usize, u64, u64)> = BTreeMap::new();
     let mut mismatches = Vec::new();
     let mut lfs_pointers: BTreeSet<BlobId> = BTreeSet::new();
-    for (frame_index, (expected_raw_len, range)) in plan.into_iter().enumerate() {
-        let codec = frame::Codec::from_u64(sr.uvarint_raw()?)?;
-        let raw_len = sr.uvarint_raw()?;
-        if raw_len != expected_raw_len {
-            return Err(Error::NonCanonical(format!(
-                "blob frame {frame_index}: raw_len {raw_len} does not match the packing rule's \
-                 {expected_raw_len}"
-            )));
-        }
-        let stored_len = sr.uvarint_len_raw()?;
-        let stored_offset = sr.position();
-        let stored = sr.raw(
-            usize::try_from(stored_len)
-                .map_err(|_| Error::Decode("frame too large".to_string()))?,
-            "blob frame",
-        )?;
-        frame::check_frame_bounds(codec, stored.len() as u64, raw_len)?;
-        let mut walker = BlobBoundaryWalker::new(&table_ids, &table_lens, range.clone());
-        frame::inflate_streamed(codec, &stored, raw_len, |chunk| {
-            hasher.update(chunk);
-            walker.feed(chunk);
-            Ok(())
-        })?;
-        let (frame_mismatches, frame_pointers) = walker.finish();
-        mismatches.extend(frame_mismatches);
-        lfs_pointers.extend(frame_pointers);
-        frames.push(FrameLoc {
-            stored_offset,
-            codec,
-            raw_len,
-            stored_len,
-        });
-        let mut offset_in_frame = 0u64;
-        for i in range {
-            let id = *table_ids
-                .get(i)
-                .ok_or_else(|| Error::Invariant("blob table index out of range".to_string()))?;
-            let len = *table_lens.get(i).unwrap_or(&0);
-            index.insert(id, (frame_index, offset_in_frame, len));
-            offset_in_frame += len;
-        }
-    }
+
+    let items = BlobFramePuller {
+        sr: &mut sr,
+        plan: plan.into_iter().enumerate(),
+        window,
+    };
+    parallel::ordered_map_with(
+        workers,
+        items,
+        window,
+        |item| inflate_frame_item(item, &table_ids, &table_lens),
+        |outcome| match outcome {
+            FrameOutcome::Inflated(inflated) => {
+                hasher.update(&inflated.bytes);
+                mismatches.extend(inflated.mismatches);
+                lfs_pointers.extend(inflated.pointers);
+                frames.push(FrameLoc {
+                    stored_offset: inflated.stored_offset,
+                    codec: inflated.codec,
+                    raw_len: inflated.raw_len,
+                    stored_len: inflated.stored_len,
+                });
+                insert_frame_index(
+                    &mut index,
+                    &table_ids,
+                    &table_lens,
+                    inflated.frame_index,
+                    inflated.range,
+                )
+            }
+            FrameOutcome::Stream(fields) => {
+                let mut walker =
+                    BlobBoundaryWalker::new(&table_ids, &table_lens, fields.range.clone());
+                frame::inflate_streamed(fields.codec, &fields.stored, fields.raw_len, |chunk| {
+                    hasher.update(chunk);
+                    walker.feed(chunk);
+                    Ok(())
+                })?;
+                let (frame_mismatches, frame_pointers) = walker.finish();
+                mismatches.extend(frame_mismatches);
+                lfs_pointers.extend(frame_pointers);
+                frames.push(FrameLoc {
+                    stored_offset: fields.stored_offset,
+                    codec: fields.codec,
+                    raw_len: fields.raw_len,
+                    stored_len: fields.stored_len,
+                });
+                insert_frame_index(
+                    &mut index,
+                    &table_ids,
+                    &table_lens,
+                    fields.frame_index,
+                    fields.range,
+                )
+            }
+        },
+    )?;
 
     let trailing = !sr.at_end();
     let computed: [u8; 32] = hasher.finalize().into();
