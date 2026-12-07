@@ -54,15 +54,21 @@ pub(crate) struct FrameLoc {
 /// Compress `raw` into `out`, which the caller has already allocated (RFC 025 D-2's allocation rule,
 /// review 270): `out.capacity() >= raw.len()` is this call's precondition, since the weight a caller
 /// stated for this item already accounted for that allocation — this call itself allocates nothing on
-/// its primary path. Drives `miniz_oxide::deflate::core::compress` with the same flags
+/// its primary path, and (review 274) never touches a byte of `out` past what it writes: no `resize`,
+/// no zero-fill, so a small frame's peak RSS reflects only the bytes DEFLATE actually produced, not the
+/// whole capacity. Drives `miniz_oxide::deflate::core::compress_to_output` with the same flags
 /// (`create_comp_flags_from_zip_params(6, 0, 0)`) and the same `TDEFLFlush::Finish` loop
-/// [`miniz_oxide::deflate::compress_to_vec`] itself uses (miniz_oxide 0.9.1 `deflate/mod.rs:148`), so the
-/// bytes produced never depend on the destination buffer's size: byte-identical to `compress_to_vec(raw,
-/// 6)` whenever the stream finishes shorter than `raw`, `Codec::Stored` otherwise (today's rule). Falls
-/// back to [`compress_frame_into_fallback`] if the core loop ever stalls (no progress, room left) or
-/// returns any other status — so the same bytes are guaranteed even if `miniz_oxide`'s internals ever
-/// behave unexpectedly, and a decode never depends on this call's fast path. A `#[cfg(test)]` counter
-/// ([`fallback_hits`]) confirms that path is never taken by any of this crate's own tests.
+/// [`miniz_oxide::deflate::compress_to_vec`] itself uses to drive `compress` (miniz_oxide 0.9.1
+/// `deflate/mod.rs:148`) — the compressor and flags are identical, so the bytes produced never depend on
+/// whether they land in a slice or arrive through a callback: byte-identical to `compress_to_vec(raw,
+/// 6)` whenever the stream finishes shorter than `raw`. The callback refuses (`false`) the chunk that
+/// would bring `out` to `raw.len()` or past it, which is exactly today's rule's own boundary (DEFLATE
+/// isn't winning once it needs all of `raw.len()`), so that refusal becoming `Codec::Stored` is the same
+/// decision `compress_to_vec`'s own length check makes. Falls back to [`compress_frame_into_fallback`]
+/// if the core loop ever stalls (no progress, room left) or returns any other status — so the same bytes
+/// are guaranteed even if `miniz_oxide`'s internals ever behave unexpectedly, and a decode never depends
+/// on this call's fast path. A `#[cfg(test)]` counter ([`fallback_hits`]) confirms that path is never
+/// taken by any of this crate's own tests.
 ///
 /// With `Codec::Stored`, `out`'s contents are unspecified — the caller writes `raw`, not `out`.
 ///
@@ -70,7 +76,8 @@ pub(crate) struct FrameLoc {
 /// If `out.capacity() < raw.len()`: the caller's own precondition.
 pub(super) fn compress_frame_into(raw: &[u8], out: &mut Vec<u8>) -> Codec {
     use miniz_oxide::deflate::core::{
-        CompressorOxide, TDEFLFlush, TDEFLStatus, compress, create_comp_flags_from_zip_params,
+        CompressorOxide, TDEFLFlush, TDEFLStatus, compress_to_output,
+        create_comp_flags_from_zip_params,
     };
 
     assert!(
@@ -78,32 +85,25 @@ pub(super) fn compress_frame_into(raw: &[u8], out: &mut Vec<u8>) -> Codec {
         "compress_frame_into's precondition: the caller allocates out, sized by raw.len()"
     );
     out.clear();
-    out.resize(raw.len(), 0);
 
     let mut c = CompressorOxide::new(create_comp_flags_from_zip_params(6, 0, 0));
     let mut input = raw;
-    let mut pos = 0usize;
     loop {
-        let out_slice = out.get_mut(pos..).unwrap_or_else(|| {
-            panic!("compress_frame_into: pos ({pos}) exceeds its own out buffer")
-        });
-        let (status, bytes_in, bytes_out) = compress(&mut c, input, out_slice, TDEFLFlush::Finish);
-        pos += bytes_out;
-        match status {
-            TDEFLStatus::Done => {
-                return if pos < raw.len() {
-                    out.truncate(pos);
-                    Codec::Deflate
-                } else {
-                    Codec::Stored
-                };
+        let out_len_before = out.len();
+        let (status, bytes_in) = compress_to_output(&mut c, input, TDEFLFlush::Finish, |chunk| {
+            if out.len() + chunk.len() >= raw.len() {
+                false
+            } else {
+                out.extend_from_slice(chunk);
+                true
             }
+        });
+        match status {
+            TDEFLStatus::Done => return Codec::Deflate,
+            TDEFLStatus::PutBufFailed => return Codec::Stored,
             TDEFLStatus::Okay => {
                 input = input.get(bytes_in..).unwrap_or(&[]);
-                if pos == out.len() {
-                    return Codec::Stored;
-                }
-                if bytes_in == 0 && bytes_out == 0 {
+                if bytes_in == 0 && out.len() == out_len_before {
                     break;
                 }
             }
