@@ -17,6 +17,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -58,6 +60,28 @@ fn real_git_path() -> PathBuf {
 
 fn shell_single_quote(p: &Path) -> String {
     format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
+}
+
+/// The same race review 214 found in `stop_integration.rs`: `GitWrapper::new` writes the wrapper with a write
+/// descriptor open, and a child another test thread forks at that moment inherits it until its own `exec`, so
+/// executing the wrapper fails with `ETXTBSY` in the meantime. Retried here, as there, never by serializing the
+/// tests. Only the probe needs it: it is each test's first `exec` of its wrapper, and once one `exec` succeeds no
+/// process holds a write descriptor to it, so brygge's own later `exec` of the wrapper cannot meet the race.
+fn spawn_retrying_text_busy(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+    const MAX_ATTEMPTS: u32 = 20;
+    const RETRY_DELAY: Duration = Duration::from_millis(50);
+    let mut last_err = None;
+    for _ in 0..MAX_ATTEMPTS {
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                last_err = Some(e);
+                thread::sleep(RETRY_DELAY);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_err.expect("MAX_ATTEMPTS > 0, so the loop ran at least once"))
 }
 
 /// A `git` wrapper (step 1 of the handoff): an executable shell script named `git`, alone in its own
@@ -117,14 +141,18 @@ impl GitWrapper {
     fn probe_takes_effect(&self) {
         let probe_dir = scratch_dir("probe");
         let probe_repo = probe_dir.join("p");
-        let status = Command::new(self.dir.join("git"))
-            .args(["init", "--bare"])
-            .arg(&probe_repo)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("run the git wrapper for the probe");
+        let mut child = spawn_retrying_text_busy(
+            Command::new(self.dir.join("git"))
+                .args(["init", "--bare"])
+                .arg(&probe_repo)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .expect("run the git wrapper for the probe");
+        let status = child
+            .wait()
+            .expect("wait for the git wrapper's probe init --bare");
         assert!(status.success(), "the wrapper's own `init --bare` failed");
 
         let mut git_dir_arg = std::ffi::OsString::from("--git-dir=");
