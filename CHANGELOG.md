@@ -11,8 +11,9 @@ Every handoff adds its own entry in its own commit.
 ### Changed
 
 - **`verify` is faster, and so is every command that reads an artifact** (RFC 025 D-3): the artifact's frames
-  are inflated and checked on up to 8 threads, holding at most 24 MiB more, which does not grow with the
-  artifact. The whole artifact's digest is still computed in order. Every result is unchanged.
+  are inflated and checked on up to 8 threads (fish-shell's `verify`: 9.2 s to 2.5 s). At most 24 MiB of frames
+  are in flight, however large the artifact; the measured peak grew by 15 to 26 MiB. The whole artifact's digest
+  is still computed in order. Every result is unchanged.
 
 ## [0.13.2] — 2026-12-07
 
