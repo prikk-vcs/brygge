@@ -26,6 +26,20 @@ Each item stays in "Not in scope", so it can come back later as a measured decis
 - **D-3's frame over the window:** its item is the stored bytes alone. `f` passes it through, and `sink` streams
   it through today's 64 KiB path, on the calling thread, in order.
 
+**Refinement at review (the architect, 2026-12-07, review 270), D-2's allocation rule:**
+- **Who allocates:** each item's large buffers are allocated on the calling thread, when the item is gathered and
+  weighed.
+- **What `f` does:** fills them, and never grows them.
+- **Why:** batch V's first build allocated each frame's output inside its worker. glibc kept those buffers
+  reserved in the workers' own arenas after they were freed. fish-shell's `verify` peak grew 46 MiB, against the
+  designed 24 MiB.
+- **The evidence:** with `MALLOC_ARENA_MAX=1`, which was diagnostic only, the peak was the design's, at the same
+  speed.
+- **With the buffers allocated on the calling thread,** the gate passed.
+- **This binds W and G:**
+  - **W:** the writer's compressed output.
+  - **G:** a blob's bytes, sized by its header.
+
 **What it rests on:**
 - **the owner's question** (2026-12-06): "Is there any possibility to improve performance? For example, can rayon
   crate boost encoding or decoding on IR safely enough?";
