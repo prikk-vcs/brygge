@@ -43,9 +43,10 @@ const MAGIC: &[u8; 8] = b"BRYGGEIR";
 const PRE_RELEASE_FORMAT: u8 = 1;
 const FORMAT: u8 = 2;
 
-/// RFC 025 D-3: the most decompressed and stored frame bytes [`read_from`] holds in one window of
-/// [`parallel::ordered_map_with`]. At most three windows exist at once (`parallel`'s own bound), so this
-/// pass's own memory grows with `workers() × VERIFY_WINDOW`, never with the artifact's size.
+/// RFC 025 D-3: the most decompressed and stored frame bytes one window of
+/// [`parallel::ordered_map_with`] holds — a window's own total, whatever its worker count. At most
+/// three windows exist at once (`parallel`'s own bound), so [`read_from`]'s own memory is bounded by
+/// about `3 × VERIFY_WINDOW` (24 MiB), never by `workers()`, and never by the artifact's size.
 const VERIFY_WINDOW: u64 = 8 * 1024 * 1024;
 
 /// The result of decoding an artifact: the [`Ir`] plus how many fields from a newer contract minor were
@@ -1211,9 +1212,10 @@ fn insert_frame_index(
 /// through a fixed 64 KiB buffer ([`frame::inflate_streamed`]) on the calling thread, exactly as every
 /// frame always was before this. Either way, a frame's decompressed bytes are hashed against both the
 /// overall digest and whichever blob(s) they belong to ([`BlobBoundaryWalker`]), and then dropped — only
-/// the frame's own `FrameLoc` and each blob's `(frame, offset, length)` are kept. So the pass's own
-/// memory, across at most three windows held at once ([`parallel`]'s own bound), is bounded by `workers
-/// × window`, never by an artifact's total size or by any one frame's declared size, however large.
+/// the frame's own `FrameLoc` and each blob's `(frame, offset, length)` are kept. A window's own total
+/// is at most `window`, whatever its worker count, and at most three windows exist at once
+/// ([`parallel`]'s own bound) — so the pass's own memory is bounded by about `3 × window`, never by
+/// `workers`, by an artifact's total size, or by any one frame's declared size, however large.
 fn read_from_v3<R: Read + Seek + std::fmt::Debug + 'static>(
     mut sr: sequential::SeqReader<R>,
     version_bytes: &[u8],
