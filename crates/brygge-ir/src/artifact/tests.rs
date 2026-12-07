@@ -1813,7 +1813,7 @@ fn many_frame_ir() -> Ir {
     let mut ops = Vec::new();
     // Enough 200 KiB blobs to need several 64 MiB windows (80 × 200 KiB ≈ 15.6 MiB — kept small enough
     // for a fast test while still crossing more than one packed frame boundary; the window-crossing
-    // logic itself is exercised by `PARALLEL_WINDOW`-sized accounting, not by the absolute byte count).
+    // logic itself is exercised by `WRITE_WINDOW`-sized accounting, not by the absolute byte count).
     for i in 0..80 {
         let mut content = format!("blob {i} of many, ").into_bytes();
         content.resize(200 * 1024, b'.');
@@ -1928,6 +1928,95 @@ fn parallel_blob_frame_compression_is_byte_identical_to_the_serial_writer() {
     // And, of course, still a valid, equal-IR artifact either way.
     let decoded = from_bytes(&parallel).unwrap();
     assert_eq!(decoded.ir, ir);
+}
+
+// ---- RFC 025 D-6: the writer moves onto brygge_ir::parallel ------------------------------------
+
+/// About 300 blobs, 1 KiB to 3 MiB: most small enough to pack several per frame, a handful over
+/// [`frame::FRAME_CAP`] (each its own frame), some incompressible (seeded random bytes, so DEFLATE
+/// cannot shrink them) — plus one blob far larger than either tested window, so it is "a window of its
+/// own" ([`parallel`]'s own rule) whichever window is used.
+fn write_window_ir() -> Ir {
+    let mut b = IrBuilder::new(provenance());
+    let mut ops = Vec::new();
+    let mut rng = Rng(0x5eed_f17e_5157_e000);
+    for i in 0..290u64 {
+        let len = 1024 + (i as usize * 97) % (64 * 1024);
+        let content = if i % 3 == 0 {
+            rng.bytes(len)
+        } else {
+            let mut c = format!("write window blob {i}, ").into_bytes();
+            c.resize(len, b'.');
+            c
+        };
+        let blob = b.add_blob(content).unwrap();
+        ops.push(PathOp::Add {
+            path: format!("packed-{i:04}"),
+            content: Content::blob(blob, 0o100_644),
+            status: EpistemicStatus::Stated,
+        });
+    }
+    for i in 0..5u64 {
+        // Over FRAME_CAP (1 MiB): each its own frame, up to about 3 MiB.
+        let len = 1_100_000 + i as usize * 450_000;
+        let blob = b.add_blob(vec![i as u8; len]).unwrap();
+        ops.push(PathOp::Add {
+            path: format!("large-{i}"),
+            content: Content::blob(blob, 0o100_644),
+            status: EpistemicStatus::Stated,
+        });
+    }
+    // 17 MiB: its own frame, raw+out weight 34 MiB, over both tested windows (64 KiB and 32 MiB).
+    let huge = b.add_blob(vec![0u8; 17 * 1024 * 1024]).unwrap();
+    ops.push(PathOp::Add {
+        path: "huge".to_string(),
+        content: Content::blob(huge, 0o100_644),
+        status: EpistemicStatus::Stated,
+    });
+    b.add_atom(AtomDraft {
+        parents: vec![],
+        ops,
+        copies: vec![],
+        metadata: MetadataClaims::default(),
+        source: SourceIdentity {
+            kind: SourceKind::Git,
+            repo_id: b"repo".to_vec(),
+            atom_id: b"c1".to_vec(),
+            signatures: Vec::new(),
+            extras: Vec::new(),
+        },
+        status: EpistemicStatus::Stated,
+    })
+    .unwrap();
+    b.finish().unwrap()
+}
+
+#[test]
+fn write_parallel_matches_itself_across_workers_and_windows() {
+    let ir = write_window_ir();
+
+    let mut reference_cursor = std::io::Cursor::new(Vec::new());
+    write_to_with(&ir, &mut reference_cursor, false, 1, WRITE_WINDOW).unwrap();
+    let reference = reference_cursor.into_inner();
+    assert_eq!(
+        reference,
+        to_bytes(&ir),
+        "to_bytes must agree with write_to_with(workers=1, WRITE_WINDOW)"
+    );
+
+    for &workers_n in &[1usize, 2, 8] {
+        for &window in &[64 * 1024u64, 32 * 1024 * 1024] {
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            write_to_with(&ir, &mut cursor, false, workers_n, window).unwrap();
+            let bytes = cursor.into_inner();
+            assert_eq!(bytes, reference, "workers={workers_n} window={window}");
+
+            // Cross-check: read back through read_from, which re-verifies the digest itself — an
+            // `Ok` here is already proof the digest matches.
+            let decoded = read_from(std::io::Cursor::new(bytes)).unwrap();
+            assert_eq!(decoded.ir, ir, "workers={workers_n} window={window}");
+        }
+    }
 }
 
 // ---- RFC 025 D-3: verify reads frames in parallel ----------------------------------------------

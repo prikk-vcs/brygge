@@ -82,7 +82,7 @@ pub struct Decoded {
 /// # Errors
 /// [`Error::Io`] if `out` fails to write or seek.
 pub fn write_to<W: Write + Seek>(ir: &Ir, out: &mut W) -> Result<()> {
-    write_to_inner(ir, out, false)
+    write_to_with(ir, out, false, parallel::workers(), WRITE_WINDOW)
 }
 
 /// As [`write_to`], but every frame is `Codec::Stored` regardless of `compress_frame`'s own choice
@@ -90,10 +90,19 @@ pub fn write_to<W: Write + Seek>(ir: &Ir, out: &mut W) -> Result<()> {
 /// one digest, equal `Ir`s). Crate-private, test-only; adds no public API.
 #[cfg(test)]
 pub(crate) fn write_to_stored_only<W: Write + Seek>(ir: &Ir, out: &mut W) -> Result<()> {
-    write_to_inner(ir, out, true)
+    write_to_with(ir, out, true, parallel::workers(), WRITE_WINDOW)
 }
 
-fn write_to_inner<W: Write + Seek>(ir: &Ir, out: &mut W, force_stored: bool) -> Result<()> {
+/// [`write_to`], with the worker count and window explicit (RFC 025 D-6) — tests use this to compare
+/// worker counts and window sizes directly; [`write_to`]/[`write_to_stored_only`] always pass
+/// [`parallel::workers()`] and [`WRITE_WINDOW`].
+fn write_to_with<W: Write + Seek>(
+    ir: &Ir,
+    out: &mut W,
+    force_stored: bool,
+    workers: usize,
+    window: u64,
+) -> Result<()> {
     out.write_all(MAGIC).map_err(Error::io)?;
     out.write_all(&[FORMAT]).map_err(Error::io)?;
 
@@ -132,7 +141,16 @@ fn write_to_inner<W: Write + Seek>(ir: &Ir, out: &mut W, force_stored: bool) -> 
     let frame_lens = frame::canonical_frame_raw_lens(lens.iter().copied());
     out.write_all(&canon::uvarint_value(frame_lens.len() as u64))
         .map_err(Error::io)?;
-    write_blob_frames(out, ir, &order, &frame_lens, &mut hasher, force_stored)?;
+    write_blob_frames(
+        out,
+        ir,
+        &order,
+        &frame_lens,
+        &mut hasher,
+        force_stored,
+        workers,
+        window,
+    )?;
 
     let digest: [u8; 32] = hasher.finalize().into();
     let end = out.stream_position().map_err(Error::io)?;
@@ -146,7 +164,7 @@ fn write_to_inner<W: Write + Seek>(ir: &Ir, out: &mut W, force_stored: bool) -> 
 /// `store_order(ir)`, plus each blob's own length (`ir.content.blob_len`, never a read of its bytes) —
 /// and the one check that belongs with computing it: every blob `ir.content` holds must be named by
 /// `order` (RFC 018 D-2's orphan check), since `store_order` only names a blob some op actually
-/// references. Pure; shared by [`write_to_inner`] and [`digest_of`], so an orphan is caught the same
+/// references. Pure; shared by [`write_to_with`] and [`digest_of`], so an orphan is caught the same
 /// way, with the same message, regardless of which one is asking.
 fn store_order_and_lens(ir: &Ir) -> Result<(Vec<BlobId>, Vec<u64>)> {
     let order = store_order(ir);
@@ -174,7 +192,7 @@ fn store_order_and_lens(ir: &Ir) -> Result<(Vec<BlobId>, Vec<u64>)> {
 /// The D-3 logical-stream digest's own header-and-table hashing (RFC 018 D-3): `version_bytes`, then
 /// the metadata record, then the blob table — fed into `hasher` in exactly the order [`write_to`]
 /// writes them, and returned (`meta_bytes`, `order`, `lens`) so the caller can go on to write or hash
-/// what comes after (frames, for [`write_to_inner`]; every blob's own bytes, for [`digest_of`]) without
+/// what comes after (frames, for [`write_to_with`]; every blob's own bytes, for [`digest_of`]) without
 /// re-deriving any of it. Shared by both, so they cannot diverge on what the header and table
 /// contribute to the digest.
 fn hash_header_and_table(
@@ -280,20 +298,41 @@ fn write_frame_body<W: Write>(
     Ok(())
 }
 
-/// The cap on raw bytes read from `ir.content` and held in memory at once while writing blob frames
-/// (review 099 R-6): bounded, not unlimited, so parallel compression still respects RFC 015 D-3's
-/// spirit (never the artifact's whole content at once) — just a wider window than one frame, wide
-/// enough to give every worker real work.
-const PARALLEL_WINDOW: u64 = 64 * 1024 * 1024;
+/// RFC 025 D-6: the most raw bytes plus their own output buffer one window of
+/// [`parallel::ordered_map_with`] holds while writing blob frames — a window's own total, whatever its
+/// worker count. At most three windows exist at once (`parallel`'s own bound), so [`write_blob_frames`]'s
+/// own memory is bounded by about `3 × WRITE_WINDOW` (96 MiB), never by `workers()`, and never by the
+/// artifact's size.
+const WRITE_WINDOW: u64 = 32 * 1024 * 1024;
 
-/// Write every blob frame the plan (`frame_lens`) describes, reading blobs from `ir.content` in
-/// `order` and compressing up to [`PARALLEL_WINDOW`] worth of them at a time, across up to
-/// `available_parallelism().min(8)` threads (review 099 R-6: DEFLATE at level 6 is real, serial CPU
-/// work over every byte written; a repository with gigabytes of blob content pays for that many times
-/// over unless the frames are compressed in parallel). Each frame is still compressed entirely on its
-/// own (never split across workers) and written in exactly the order [`frame::canonical_frame_raw_lens`]
-/// gives — the same bytes a fully serial writer would produce, just produced faster. A frame whose own
-/// raw length already exceeds the window is compressed alone, after whatever is queued ahead of it.
+/// One blob frame's raw bytes, gathered on the calling thread for [`parallel::ordered_map_with`]
+/// (RFC 025 D-6) — plus its own output buffer, sized by the raw bytes and allocated here too, when
+/// `force_stored` is off (review 270's allocation rule: on the calling thread, not inside the worker
+/// that fills it); empty, and never written into, when `force_stored` is on. Named instead of a tuple
+/// so clippy's `type_complexity` has nothing to flag.
+struct WriteFrameItem {
+    raw: Vec<u8>,
+    out: Vec<u8>,
+}
+
+/// [`WriteFrameItem`]'s result: the codec a worker chose, and both buffers handed back so the calling
+/// thread's sink can write whichever one that codec names.
+struct WriteFrameOutcome {
+    codec: frame::Codec,
+    raw: Vec<u8>,
+    out: Vec<u8>,
+}
+
+/// Write every blob frame the plan (`frame_lens`) describes, reading blobs from `ir.content` in `order`
+/// and compressing them through [`parallel::ordered_map_with`] (RFC 025 D-6): each frame's raw bytes are
+/// assembled on the calling thread — at most 1 MiB of packed small blobs, or one large blob of its own
+/// (RFC 015 D-3, RFC 018 §4) — along with its own output buffer, sized by its raw length and allocated
+/// here, on the calling thread, when the frame is gathered and weighed (review 270's allocation rule), not
+/// inside the worker that fills it. A worker only compresses ([`frame::compress_frame_into`]) or, when
+/// `force_stored` is set, leaves it `Codec::Stored`; the calling thread writes each resulting frame, in
+/// exactly the order [`frame::canonical_frame_raw_lens`] gives — the same bytes a fully serial writer
+/// would produce, just produced faster.
+#[allow(clippy::too_many_arguments)] // one parameter per write_to_with's own inputs, forwarded unchanged
 fn write_blob_frames<W: Write>(
     out: &mut W,
     ir: &Ir,
@@ -301,101 +340,64 @@ fn write_blob_frames<W: Write>(
     frame_lens: &[u64],
     hasher: &mut Sha256,
     force_stored: bool,
-) -> Result<()> {
-    let workers = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(1)
-        .min(8);
-
-    let mut blob_ids = order.iter();
-    let mut pending: Vec<Vec<u8>> = Vec::new();
-    let mut pending_total: u64 = 0;
-
-    for &flen in frame_lens {
-        // One frame's raw bytes, assembled here (RFC 015 D-3, RFC 018 §4): at most 1 MiB of packed
-        // small blobs, or one large blob of its own.
-        let mut buf = Vec::new();
-        let mut collected = 0u64;
-        while collected < flen {
-            let id = blob_ids.next().ok_or_else(|| {
-                Error::Invariant("the frame packing plan ran out of blobs".to_string())
-            })?;
-            let bytes = hashed_blob_bytes(ir, id, hasher)?;
-            collected += bytes.len() as u64;
-            buf.extend_from_slice(&bytes);
-        }
-
-        let buf_len = buf.len() as u64;
-        if buf_len >= PARALLEL_WINDOW {
-            flush_pending(out, &mut pending, force_stored, workers)?;
-            pending_total = 0;
-            write_one_frame(out, &buf, force_stored)?;
-            continue;
-        }
-        if pending_total + buf_len > PARALLEL_WINDOW && !pending.is_empty() {
-            flush_pending(out, &mut pending, force_stored, workers)?;
-            pending_total = 0;
-        }
-        pending_total += buf_len;
-        pending.push(buf);
-    }
-    flush_pending(out, &mut pending, force_stored, workers)
-}
-
-/// Compress every buffer in `pending` (in parallel, deterministically — see
-/// [`compress_many_parallel`]) and write each resulting frame, in order, then clear `pending`.
-fn flush_pending<W: Write>(
-    out: &mut W,
-    pending: &mut Vec<Vec<u8>>,
-    force_stored: bool,
     workers: usize,
+    window: u64,
 ) -> Result<()> {
-    if pending.is_empty() {
-        return Ok(());
-    }
-    let compressed = if force_stored {
-        pending
-            .iter()
-            .map(|b| (frame::Codec::Stored, b.clone()))
-            .collect()
-    } else {
-        compress_many_parallel(pending, workers)
-    };
-    for (raw, (codec, stored)) in pending.iter().zip(compressed.iter()) {
-        write_frame_body(out, *codec, raw.len() as u64, stored)?;
-    }
-    pending.clear();
-    Ok(())
-}
-
-/// Compress every buffer in `buffers`, each entirely on its own thread's work (never split across
-/// workers), across up to `workers` threads — deterministic and byte-identical to compressing every
-/// buffer serially, in the same order: `std::thread::scope` blocks until every worker finishes, each
-/// worker owns a disjoint, contiguous slice of both the input and the output (no shared mutable state,
-/// no lock), and the result is assembled back in the original index order regardless of which worker
-/// finished which chunk first or when.
-fn compress_many_parallel(buffers: &[Vec<u8>], workers: usize) -> Vec<(frame::Codec, Vec<u8>)> {
-    let n = buffers.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    let workers = workers.clamp(1, n);
-    let chunk_size = n.div_ceil(workers);
-    let mut results: Vec<(frame::Codec, Vec<u8>)> =
-        (0..n).map(|_| (frame::Codec::Stored, Vec::new())).collect();
-    std::thread::scope(|scope| {
-        for (bufs, outs) in buffers
-            .chunks(chunk_size)
-            .zip(results.chunks_mut(chunk_size))
-        {
-            scope.spawn(move || {
-                for (buf, slot) in bufs.iter().zip(outs.iter_mut()) {
-                    *slot = frame::compress_frame(buf);
-                }
-            });
-        }
+    let mut blob_ids = order.iter();
+    let mut remaining_lens = frame_lens.iter();
+    let items = std::iter::from_fn(move || {
+        let &flen = remaining_lens.next()?;
+        Some((|| -> Result<(WriteFrameItem, u64)> {
+            // One frame's raw bytes, assembled here (RFC 015 D-3, RFC 018 §4): at most 1 MiB of
+            // packed small blobs, or one large blob of its own.
+            let mut buf = Vec::new();
+            let mut collected = 0u64;
+            while collected < flen {
+                let id = blob_ids.next().ok_or_else(|| {
+                    Error::Invariant("the frame packing plan ran out of blobs".to_string())
+                })?;
+                let bytes = hashed_blob_bytes(ir, id, hasher)?;
+                collected += bytes.len() as u64;
+                buf.extend_from_slice(&bytes);
+            }
+            let raw_len = buf.len() as u64;
+            if force_stored {
+                Ok((
+                    WriteFrameItem {
+                        raw: buf,
+                        out: Vec::new(),
+                    },
+                    raw_len,
+                ))
+            } else {
+                let out = Vec::with_capacity(buf.len());
+                Ok((WriteFrameItem { raw: buf, out }, 2 * raw_len))
+            }
+        })())
     });
-    results
+
+    parallel::ordered_map_with(
+        workers,
+        items,
+        window,
+        move |item: WriteFrameItem| -> Result<WriteFrameOutcome> {
+            let WriteFrameItem { raw, mut out } = item;
+            let codec = if force_stored {
+                frame::Codec::Stored
+            } else {
+                frame::compress_frame_into(&raw, &mut out)
+            };
+            Ok(WriteFrameOutcome { codec, raw, out })
+        },
+        |outcome: WriteFrameOutcome| {
+            let stored: &[u8] = if outcome.codec == frame::Codec::Deflate {
+                &outcome.out
+            } else {
+                &outcome.raw
+            };
+            write_frame_body(out, outcome.codec, outcome.raw.len() as u64, stored)
+        },
+    )
 }
 
 /// Serialize `ir` to a self-contained artifact (contract [`version::CURRENT`]). Built on [`write_to`]
