@@ -8,6 +8,12 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+### Changed
+
+- **`verify` is faster, and so is every command that reads an artifact** (RFC 025 D-3): the artifact's frames
+  are inflated and checked on up to 8 threads, holding at most 24 MiB more, which does not grow with the
+  artifact. The whole artifact's digest is still computed in order. Every result is unchanged.
+
 ## [0.13.2] — 2026-12-07
 
 **encode git writes what brygge decided.** `encode git` took the shape of the repository it writes from the
