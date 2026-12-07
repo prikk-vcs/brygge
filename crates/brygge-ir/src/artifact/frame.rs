@@ -51,14 +51,108 @@ pub(crate) struct FrameLoc {
     pub(crate) stored_len: u64,
 }
 
-/// Compress `raw` for storage: DEFLATE at level 6, falling back to `Codec::Stored` when DEFLATE is not
-/// smaller (RFC 018 D-1's writer rule). Returns the codec chosen and the bytes to write.
-pub(super) fn compress_frame(raw: &[u8]) -> (Codec, Vec<u8>) {
+/// Compress `raw` into `out`, which the caller has already allocated (RFC 025 D-2's allocation rule,
+/// review 270): `out.capacity() >= raw.len()` is this call's precondition, since the weight a caller
+/// stated for this item already accounted for that allocation — this call itself allocates nothing on
+/// its primary path. Drives `miniz_oxide::deflate::core::compress` with the same flags
+/// (`create_comp_flags_from_zip_params(6, 0, 0)`) and the same `TDEFLFlush::Finish` loop
+/// [`miniz_oxide::deflate::compress_to_vec`] itself uses (miniz_oxide 0.9.1 `deflate/mod.rs:148`), so the
+/// bytes produced never depend on the destination buffer's size: byte-identical to `compress_to_vec(raw,
+/// 6)` whenever the stream finishes shorter than `raw`, `Codec::Stored` otherwise (today's rule). Falls
+/// back to [`compress_frame_into_fallback`] if the core loop ever stalls (no progress, room left) or
+/// returns any other status — so the same bytes are guaranteed even if `miniz_oxide`'s internals ever
+/// behave unexpectedly, and a decode never depends on this call's fast path. A `#[cfg(test)]` counter
+/// ([`fallback_hits`]) confirms that path is never taken by any of this crate's own tests.
+///
+/// With `Codec::Stored`, `out`'s contents are unspecified — the caller writes `raw`, not `out`.
+///
+/// # Panics
+/// If `out.capacity() < raw.len()`: the caller's own precondition.
+pub(super) fn compress_frame_into(raw: &[u8], out: &mut Vec<u8>) -> Codec {
+    use miniz_oxide::deflate::core::{
+        CompressorOxide, TDEFLFlush, TDEFLStatus, compress, create_comp_flags_from_zip_params,
+    };
+
+    assert!(
+        out.capacity() >= raw.len(),
+        "compress_frame_into's precondition: the caller allocates out, sized by raw.len()"
+    );
+    out.clear();
+    out.resize(raw.len(), 0);
+
+    let mut c = CompressorOxide::new(create_comp_flags_from_zip_params(6, 0, 0));
+    let mut input = raw;
+    let mut pos = 0usize;
+    loop {
+        let out_slice = out.get_mut(pos..).unwrap_or_else(|| {
+            panic!("compress_frame_into: pos ({pos}) exceeds its own out buffer")
+        });
+        let (status, bytes_in, bytes_out) = compress(&mut c, input, out_slice, TDEFLFlush::Finish);
+        pos += bytes_out;
+        match status {
+            TDEFLStatus::Done => {
+                return if pos < raw.len() {
+                    out.truncate(pos);
+                    Codec::Deflate
+                } else {
+                    Codec::Stored
+                };
+            }
+            TDEFLStatus::Okay => {
+                input = input.get(bytes_in..).unwrap_or(&[]);
+                if pos == out.len() {
+                    return Codec::Stored;
+                }
+                if bytes_in == 0 && bytes_out == 0 {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+
+    compress_frame_into_fallback(raw, out)
+}
+
+#[cfg(test)]
+static FALLBACK_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// [`compress_frame_into`]'s fallback, which should never be reached: recomputes with
+/// [`miniz_oxide::deflate::compress_to_vec`] directly and applies today's rule (`Codec::Deflate` only if
+/// strictly shorter than `raw`), copying the result into `out` when it is — always within `out`'s
+/// capacity, since a `Deflate` result here is by definition shorter than `raw.len()`, which is what
+/// `compress_frame_into` already guaranteed `out` holds room for.
+fn compress_frame_into_fallback(raw: &[u8], out: &mut Vec<u8>) -> Codec {
+    #[cfg(test)]
+    FALLBACK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
     let deflated = miniz_oxide::deflate::compress_to_vec(raw, 6);
     if deflated.len() < raw.len() {
-        (Codec::Deflate, deflated)
+        out.clear();
+        out.extend_from_slice(&deflated);
+        Codec::Deflate
     } else {
-        (Codec::Stored, raw.to_vec())
+        Codec::Stored
+    }
+}
+
+/// How many times [`compress_frame_into`] has fallen back to [`compress_frame_into_fallback`] since the
+/// process started. Test-only: `artifact/tests.rs`'s DEFLATE-boundary sweep reads this before and after
+/// to confirm the fallback is never taken.
+#[cfg(test)]
+pub(super) fn fallback_hits() -> usize {
+    FALLBACK_HITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Compress `raw` for storage: DEFLATE at level 6, falling back to `Codec::Stored` when DEFLATE is not
+/// smaller (RFC 018 D-1's writer rule). A thin wrapper over [`compress_frame_into`] (RFC 025 D-2): this
+/// caller has nowhere else to put the output buffer (metadata frames, `write_one_frame`'s own callers),
+/// so it allocates one itself. Returns the codec chosen and the bytes to write.
+pub(super) fn compress_frame(raw: &[u8]) -> (Codec, Vec<u8>) {
+    let mut out = Vec::with_capacity(raw.len());
+    match compress_frame_into(raw, &mut out) {
+        Codec::Deflate => (Codec::Deflate, out),
+        Codec::Stored => (Codec::Stored, raw.to_vec()),
     }
 }
 

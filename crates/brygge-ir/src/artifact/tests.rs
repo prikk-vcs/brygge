@@ -2136,6 +2136,117 @@ fn verify_parallel_frame1s_inflate_error_wins_over_frame4s_plan_mismatch() {
     }
 }
 
+// ---- RFC 025 D-2/D-6: compress_frame_into fills a buffer the caller allocated ------------------
+
+/// A small deterministic generator (xorshift64*), so the test is reproducible without a dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn bytes(&mut self, n: usize) -> Vec<u8> {
+        (0..n).map(|_| self.next() as u8).collect()
+    }
+}
+
+/// [`frame::compress_frame_into`]'s reference: `compress_to_vec(raw, 6)` with today's writer rule
+/// (RFC 018 D-1), written inline so a bug shared with `compress_frame_into` cannot cancel out.
+fn reference_compress_frame(raw: &[u8]) -> (frame::Codec, Vec<u8>) {
+    let deflated = miniz_oxide::deflate::compress_to_vec(raw, 6);
+    if deflated.len() < raw.len() {
+        (frame::Codec::Deflate, deflated)
+    } else {
+        (frame::Codec::Stored, raw.to_vec())
+    }
+}
+
+/// Runs [`frame::compress_frame_into`] on `raw` and checks it against [`reference_compress_frame`]:
+/// the same codec, and — for `Deflate` — the same bytes.
+fn assert_compress_frame_into_matches_reference(raw: &[u8]) {
+    let (reference_codec, reference_bytes) = reference_compress_frame(raw);
+    let mut out = Vec::with_capacity(raw.len());
+    let codec = frame::compress_frame_into(raw, &mut out);
+    assert_eq!(codec, reference_codec, "raw.len()={}", raw.len());
+    if codec == frame::Codec::Deflate {
+        assert_eq!(out, reference_bytes, "raw.len()={}", raw.len());
+    }
+}
+
+#[test]
+fn compress_frame_into_matches_compress_to_vec_on_fixed_inputs() {
+    let before = frame::fallback_hits();
+    assert_compress_frame_into_matches_reference(&[]);
+    assert_compress_frame_into_matches_reference(&[7u8]);
+    assert_compress_frame_into_matches_reference(&vec![0u8; 1024 * 1024]);
+    let mut repeated = Vec::new();
+    while repeated.len() < 1024 * 1024 {
+        repeated.extend_from_slice(b"hello world, hello world, hello world, hello world");
+    }
+    repeated.truncate(1024 * 1024);
+    assert_compress_frame_into_matches_reference(&repeated);
+    assert_eq!(
+        frame::fallback_hits(),
+        before,
+        "compress_frame_into's fallback should never be reached by fixed inputs"
+    );
+}
+
+#[test]
+fn compress_frame_into_matches_compress_to_vec_on_random_lengths_0_to_300() {
+    let mut rng = Rng(0x5eed_c0de_f00d_cafe);
+    let before = frame::fallback_hits();
+    for len in 0..=300usize {
+        let raw = rng.bytes(len);
+        assert_compress_frame_into_matches_reference(&raw);
+    }
+    assert_eq!(
+        frame::fallback_hits(),
+        before,
+        "compress_frame_into's fallback should never be reached by lengths 0 to 300"
+    );
+}
+
+#[test]
+fn compress_frame_into_matches_compress_to_vec_on_random_longer_lengths() {
+    let mut rng = Rng(0x5eed_1234_5678_9abc);
+    let before = frame::fallback_hits();
+    for &len in &[4096usize, 65_536, 1_048_576] {
+        let raw = rng.bytes(len);
+        assert_compress_frame_into_matches_reference(&raw);
+    }
+    assert_eq!(
+        frame::fallback_hits(),
+        before,
+        "compress_frame_into's fallback should never be reached by the longer lengths"
+    );
+}
+
+/// For lengths 1 to 2,000, random bytes followed by 0/8/16/32 zero bytes: this puts the DEFLATE
+/// stream's own length within a few bytes of `raw.len()` either way — the boundary
+/// `compress_frame_into`'s `Done` and `Okay` branches must both get right.
+#[test]
+fn compress_frame_into_matches_compress_to_vec_at_the_deflate_length_boundary() {
+    let mut rng = Rng(0x5eed_dead_beef_0001);
+    let before = frame::fallback_hits();
+    for len in 1..=2000usize {
+        for &zeros in &[0usize, 8, 16, 32] {
+            let mut raw = rng.bytes(len);
+            raw.extend(std::iter::repeat_n(0u8, zeros));
+            assert_compress_frame_into_matches_reference(&raw);
+        }
+    }
+    assert_eq!(
+        frame::fallback_hits(),
+        before,
+        "compress_frame_into's fallback should never be reached at the length boundary"
+    );
+}
+
 // ---- RFC 018 D-5: transform records (batch T) --------------------------------------------------
 
 /// A two-record transform chain exercising every shape §8's proof asks for in one fixture:
