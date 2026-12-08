@@ -19,6 +19,11 @@ Every handoff adds its own entry in its own commit.
   Mercurial itself does, instead of rebuilding each from its full delta chain every time, and reuses the parent
   changeset it has just read (tortoisehg-thg: 69.7 s to 49.0 s). Every result is unchanged.
 
+- **`decode git` is faster** (RFC 025 D-5): it reads file contents on up to 8 threads while it walks the next
+  commits' trees, and still adds every file and commit in order (fish-shell: 50.7 s to 37.0 s). At most
+  96 MiB more memory, however large the repository; the measured peak grew by 124 MiB. Every result is
+  unchanged.
+
 ## [0.13.2] — 2026-12-07
 
 **encode git writes what brygge decided.** `encode git` took the shape of the repository it writes from the
