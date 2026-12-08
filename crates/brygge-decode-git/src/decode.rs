@@ -9,19 +9,21 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::Mutex;
 
 use gix::ObjectId;
 use gix::bstr::ByteSlice;
 
-use brygge_ir::Storage;
 use brygge_ir::builder::{AtomDraft, IrBuilder};
 use brygge_ir::model::{
     Annotation, AtomId, Content, CopyRecord, DropRecord, Extra, Identity, ImportProvenance, Ir,
     LossBoundary, LossClass, MetadataClaims, PathOp, RefKind, RefRecord, Signature, SourceIdentity,
     SourceKind, Text, Time,
 };
+use brygge_ir::parallel;
 use brygge_ir::progress::{Phase, Sink};
 use brygge_ir::status::{Derivation, DerivationKind, EpistemicStatus};
+use brygge_ir::{BlobId, Storage};
 
 use crate::{Error, Options, decoder_version, floor, open};
 
@@ -43,6 +45,15 @@ type Snapshot = BTreeMap<String, (ObjectId, u32)>;
 type TagIdentity = (ObjectId, Vec<Signature>, Option<Annotation>);
 
 const DECODER: &str = "brygge-decode-git";
+
+/// RFC 025 D-5: the most raw-plus-output bytes the commit loop's [`parallel::ordered_map_with`] call
+/// holds in one window of blob reads. At most three windows exist at once ([`parallel`]'s own bound).
+const READ_WINDOW: u64 = 16 * 1024 * 1024;
+
+/// RFC 025 D-5, review 278: each worker's own pack-cache size, so that up to [`parallel::MAX_WORKERS`]
+/// handles together hold at most 48 MiB of pack cache, whatever the repository's own configuration
+/// says — a repository cannot multiply its own setting by the worker count.
+const WORKER_PACK_CACHE_BYTES: usize = 6 * 1024 * 1024;
 
 /// Resource ceilings (RFC 010 D-4). One place for every Git ceiling; tests construct a small instance
 /// instead of needing gigabytes.
@@ -240,6 +251,21 @@ pub(crate) fn decode_with(
     storage: &Storage,
     progress: Option<Sink>,
 ) -> Result<Ir, Error> {
+    decode_with_workers(path, opts, limits, storage, progress, parallel::workers())
+}
+
+/// [`decode_with`]'s real body, with RFC 025 D-5's parallel blob reads switched by `workers` — never a
+/// public option, just a crate-private seam so tests can compare `workers` 1, 2 and 8 and assert the
+/// same artifact bytes (as `brygge-decode-hg`'s own `reuse` parameter does for RFC 025 D-4). Every real
+/// caller takes `workers: brygge_ir::parallel::workers()`.
+fn decode_with_workers(
+    path: &Path,
+    opts: &Options,
+    limits: &Limits,
+    storage: &Storage,
+    progress: Option<Sink>,
+    workers: usize,
+) -> Result<Ir, Error> {
     for prefix in &opts.carry_extra_namespaces {
         if !prefix.ends_with('/') {
             return Err(Error::InvalidOptions(format!(
@@ -250,7 +276,7 @@ pub(crate) fn decode_with(
     let open::Opened { repo, format } = open::open(path)?;
     open::check_repo_floor(&repo)?;
 
-    decode_with_opened(&repo, opts, limits, storage, progress).map_err(|e| match e {
+    decode_with_opened(&repo, opts, limits, storage, progress, workers).map_err(|e| match e {
         Error::MissingObject { id } if format.promisor => Error::UnsupportedFormat {
             what: "partial clone".to_string(),
             reason: R_PARTIAL.replace("{id}", &id),
@@ -265,6 +291,7 @@ fn decode_with_opened(
     limits: &Limits,
     storage: &Storage,
     progress: Option<Sink>,
+    workers: usize,
 ) -> Result<Ir, Error> {
     let (refs, symbolic_ref_count, nested_tag_objects, tagger_time_counts) =
         scan_refs(repo, limits, opts)?;
@@ -361,82 +388,113 @@ fn decode_with_opened(
     // RFC 022 D-5a: the commit loop's own total is exact and already in hand (`order`, the parent-first
     // walk above) — no extra pass is needed to know it.
     let commit_total = u64::try_from(order.len()).unwrap_or(u64::MAX);
-    for (commit_idx, id) in order.iter().enumerate() {
-        let commit = find_verified_object(repo, *id)?
-            .try_into_commit()
-            .map_err(read_err)?;
 
-        let child_tree = commit.tree_id().map_err(read_err)?.detach();
-        let child_snap = snapshot(repo, child_tree, *id, limits, &mut snap_cache)?;
+    // RFC 025 D-5: only the blob reads move to workers. The commit walk, each tree walk and its checks,
+    // the diff and rename inference, every `IrBuilder` call, and loss notes/progress all stay on the
+    // main thread, in today's order — see `Planner` (the `items`), `read_git_item` (`f`, on a worker)
+    // and the `sink` closure below (the applier, on the main thread).
+    let pool = HandlePool::new(repo, workers);
+    let mut pending: Vec<BlobId> = Vec::new();
+    let planner = Planner::new(repo, &order, &parents, limits, opts, &mut snap_cache);
+    parallel::ordered_map_with(
+        workers,
+        planner,
+        READ_WINDOW,
+        |item| read_git_item(&pool, item),
+        |read| -> Result<(), Error> {
+            match read {
+                GitRead::Blob(bytes) => {
+                    // Keeps today's `add_blob` order (RFC 025 D-5): sunk strictly in item order, so in
+                    // the same order `diff_to_ops` read each blob before this batch.
+                    pending.push(builder.add_blob(bytes)?);
+                    Ok(())
+                }
+                GitRead::CommitEnd(plan) => {
+                    let CommitPlan {
+                        id,
+                        parents: ps,
+                        ops,
+                        copies,
+                        metadata,
+                        extras,
+                        commit_idx,
+                    } = *plan;
 
-        let ps = parents.get(id).cloned().unwrap_or_default();
-        let mut base_tree: Option<ObjectId> = None;
-        let base_snap = match ps.first() {
-            Some(p0) => {
-                let p_commit = find_verified_object(repo, *p0)?
-                    .try_into_commit()
-                    .map_err(read_err)?;
-                let p_tree = p_commit.tree_id().map_err(read_err)?.detach();
-                base_tree = Some(p_tree);
-                snapshot(repo, p_tree, *p0, limits, &mut snap_cache)?
+                    // 1. The ops: fill each `Planned::Blob` with the next `pending` id, in order.
+                    let ops = fill_ops(ops, &mut pending);
+
+                    // 2. The parent atoms, exactly as today: every earlier commit in `order` (parent-
+                    // first) was already sunk, so each parent that has an atom already has one.
+                    let parent_atoms: Vec<AtomId> = ps
+                        .iter()
+                        .filter_map(|p| sha_to_atom.get(p).copied())
+                        .collect();
+
+                    // 3. The copies: built only if there is a first parent's atom to name as `from_atom`
+                    // (the planner recorded `(from, to)` without it — the parent's own atom may not
+                    // have existed yet when this commit was planned).
+                    let copies = match parent_atoms.first().copied() {
+                        Some(from_atom) => copies
+                            .into_iter()
+                            .map(|c| CopyRecord {
+                                from: c.from,
+                                from_atom,
+                                to: c.to,
+                                status: EpistemicStatus::Derived(Derivation {
+                                    kind: DerivationKind::InferredRename,
+                                    by: DECODER.to_string(),
+                                    decoder_version: decoder_version().to_string(),
+                                    params: opts.as_params(),
+                                    confidence: Some(100),
+                                }),
+                            })
+                            .collect(),
+                        None => Vec::new(),
+                    };
+
+                    // 4. Today's code, unchanged: the two results computed while planning surface here,
+                    // right after this commit's own content reads — exactly where they ran before this
+                    // batch.
+                    let (metadata, counts) = metadata?;
+                    if counts.unparseable_times > 0 {
+                        builder.note_loss(UNPARSEABLE_TIMES_LABEL);
+                    }
+                    if counts.unparseable_offsets > 0 {
+                        builder.note_loss(UNPARSEABLE_OFFSETS_LABEL);
+                    }
+                    if counts.undecodable_encodings > 0 {
+                        builder.note_loss(UNDECODABLE_ENCODINGS_LABEL);
+                    }
+                    time_counts.unparseable_times += counts.unparseable_times;
+                    time_counts.unparseable_offsets += counts.unparseable_offsets;
+                    time_counts.undecodable_encodings += counts.undecodable_encodings;
+                    let (signatures, extras) = extras?;
+
+                    let atom_id = builder.add_atom(AtomDraft {
+                        parents: parent_atoms,
+                        ops,
+                        copies,
+                        metadata,
+                        source: SourceIdentity {
+                            kind: SourceKind::Git,
+                            repo_id: repo_id.clone(),
+                            atom_id: id.as_bytes().to_vec(),
+                            signatures,
+                            extras,
+                        },
+                        status: EpistemicStatus::Stated,
+                    })?;
+                    sha_to_atom.insert(id, atom_id);
+                    builder.progress(
+                        Phase::Commits,
+                        u64::try_from(commit_idx + 1).unwrap_or(u64::MAX),
+                        Some(commit_total),
+                    );
+                    Ok(())
+                }
             }
-            None => Snapshot::new(),
-        };
-
-        let parent_atoms: Vec<AtomId> = ps
-            .iter()
-            .filter_map(|p| sha_to_atom.get(p).copied())
-            .collect();
-        let (ops, copies) = diff_to_ops(
-            repo,
-            &base_snap,
-            &child_snap,
-            opts,
-            limits,
-            &mut builder,
-            parent_atoms.first().copied(),
-        )?;
-        // This commit's uses of its two snapshots are done: drop each whose last use this was.
-        snap_cache.release(child_tree);
-        if let Some(t) = base_tree {
-            snap_cache.release(t);
-        }
-        let (metadata, counts) = build_metadata(&commit)?;
-        if counts.unparseable_times > 0 {
-            builder.note_loss(UNPARSEABLE_TIMES_LABEL);
-        }
-        if counts.unparseable_offsets > 0 {
-            builder.note_loss(UNPARSEABLE_OFFSETS_LABEL);
-        }
-        if counts.undecodable_encodings > 0 {
-            builder.note_loss(UNDECODABLE_ENCODINGS_LABEL);
-        }
-        time_counts.unparseable_times += counts.unparseable_times;
-        time_counts.unparseable_offsets += counts.unparseable_offsets;
-        time_counts.undecodable_encodings += counts.undecodable_encodings;
-        let (signatures, extras) = signatures_and_extras(&commit, *id)?;
-
-        let atom_id = builder.add_atom(AtomDraft {
-            parents: parent_atoms,
-            ops,
-            copies,
-            metadata,
-            source: SourceIdentity {
-                kind: SourceKind::Git,
-                repo_id: repo_id.clone(),
-                atom_id: id.as_bytes().to_vec(),
-                signatures,
-                extras,
-            },
-            status: EpistemicStatus::Stated,
-        })?;
-        sha_to_atom.insert(*id, atom_id);
-        builder.progress(
-            Phase::Commits,
-            u64::try_from(commit_idx + 1).unwrap_or(u64::MAX),
-            Some(commit_total),
-        );
-    }
+        },
+    )?;
 
     // Refs, the dropped-namespace loss records, and annotated-tag identity preservation (OQ-B).
     let mut dropped_namespace_counts: BTreeMap<&'static str, u64> = BTreeMap::new();
@@ -523,6 +581,395 @@ fn decode_with_opened(
         nested_tag_objects,
     ));
     builder.finish().map_err(Error::Ir)
+}
+
+/// One item [`Planner`] yields to [`parallel::ordered_map_with`] (RFC 025 D-5): a blob to read on a
+/// worker, or the end of a commit's plan. `buf` is allocated here, by the planner's own `next()` (review
+/// 270's allocation rule) — never earlier, while the commit is planned — so a blob is refused (over
+/// `max_blob_bytes`) before anything is allocated for it.
+enum GitItem {
+    /// A content blob to read, with its output buffer already sized to its header's declared length.
+    Blob { oid: ObjectId, buf: Vec<u8> },
+    /// Nothing left to read for one commit: everything the applier needs to finish it (RFC 025 D-5).
+    CommitEnd(Box<CommitPlan>),
+}
+
+/// What a worker read, or passed through, for one [`GitItem`] (RFC 025 D-5).
+enum GitRead {
+    Blob(Vec<u8>),
+    CommitEnd(Box<CommitPlan>),
+}
+
+/// What a planned path entry's content will become (RFC 025 D-5): a blob's content is only known once
+/// its [`GitItem::Blob`] read is sunk; a submodule's content (its pinned commit id) is already fully
+/// known while planning, since it is the tree entry's own `oid`, never a blob lookup.
+enum Planned {
+    Blob { oid: ObjectId, mode: u32 },
+    Ready(Content),
+}
+
+/// One path operation as planned, mirroring [`PathOp`] but with its content possibly still a
+/// [`Planned::Blob`] (RFC 025 D-5). [`fill_ops`] turns each of these into a [`PathOp`] once every blob
+/// this commit queued has been read and sunk, in plan order.
+enum PlannedOp {
+    Add {
+        path: String,
+        content: Planned,
+        status: EpistemicStatus,
+    },
+    Modify {
+        path: String,
+        content: Planned,
+        status: EpistemicStatus,
+    },
+    Delete {
+        path: String,
+        status: EpistemicStatus,
+    },
+    Replace {
+        path: String,
+        content: Planned,
+        status: EpistemicStatus,
+    },
+}
+
+/// A rename-inference candidate recorded while planning (RFC 025 D-5), without `from_atom`: the
+/// planner does not know the first parent's [`AtomId`] — the parent's own atom may not exist yet, since
+/// planning runs ahead of the applier. The applier (the `sink` in `decode_with_opened`) adds `from_atom`
+/// once `parent_atoms` is computed from `sha_to_atom`, which by then always holds it (item order is
+/// parent-first, so the parent's own [`CommitPlan`] is always sunk before this one's).
+struct PlannedCopy {
+    from: String,
+    to: String,
+}
+
+/// Everything the applier needs to finish one commit, once every [`GitItem::Blob`] it queued has been
+/// read and sunk in order (RFC 025 D-5). `metadata` and `extras` are computed while planning — both are
+/// pure functions of the commit object, already verified and read by then — but kept as `Result`s here,
+/// never propagated at that point: today both run after the commit's content reads, so their failures
+/// must still surface at that same position: right after this commit's own blob reads, before the next
+/// commit's. [`parallel::ordered_map_with`] returns the first failure in item order regardless of when
+/// it was computed, so this changes nothing about which error a caller sees first.
+struct CommitPlan {
+    id: ObjectId,
+    parents: Vec<ObjectId>,
+    ops: Vec<PlannedOp>,
+    copies: Vec<PlannedCopy>,
+    metadata: Result<(MetadataClaims, ParseCounts), Error>,
+    extras: Result<(Vec<Signature>, Vec<Extra>), Error>,
+    commit_idx: usize,
+}
+
+/// Plans the commit loop's items, in today's order (RFC 025 D-5): for each commit in `order`, read and
+/// diff it exactly as the loop did before this batch, then queue its blobs' reads (in plan order)
+/// followed by its [`GitItem::CommitEnd`]. A planning failure (any step before the blob reads) is `Err`
+/// at its own position, right after the previous commit's `CommitEnd` and before this commit's first
+/// read — nothing after it is queued, matching [`parallel::ordered_map_with`]'s own
+/// first-failure-in-item-order contract. [`Puller`](brygge_ir::parallel) pulls from this iterator on the
+/// calling thread only, so it never needs to be `Send` or `Sync` itself.
+struct Planner<'a> {
+    repo: &'a gix::Repository,
+    /// The commits still to plan, in order; advanced one at a time by `split_first` (never indexed).
+    remaining: &'a [ObjectId],
+    parents: &'a BTreeMap<ObjectId, Vec<ObjectId>>,
+    limits: &'a Limits,
+    opts: &'a Options,
+    snap_cache: &'a mut SnapshotCache,
+    commit_idx: usize,
+    /// This commit's still-to-be-yielded blob reads, in plan order; drained before its `CommitEnd`.
+    pending_blobs: std::vec::IntoIter<ObjectId>,
+    pending_end: Option<Box<CommitPlan>>,
+    stopped: bool,
+}
+
+impl<'a> Planner<'a> {
+    fn new(
+        repo: &'a gix::Repository,
+        order: &'a [ObjectId],
+        parents: &'a BTreeMap<ObjectId, Vec<ObjectId>>,
+        limits: &'a Limits,
+        opts: &'a Options,
+        snap_cache: &'a mut SnapshotCache,
+    ) -> Self {
+        Self {
+            repo,
+            remaining: order,
+            parents,
+            limits,
+            opts,
+            snap_cache,
+            commit_idx: 0,
+            pending_blobs: Vec::new().into_iter(),
+            pending_end: None,
+            stopped: false,
+        }
+    }
+
+    /// Plan the next commit in `self.remaining`, in today's order (steps 1–5: `find_verified_object` for
+    /// the commit, the child `snapshot`, the first parent's commit and its `snapshot`, the diff, and the
+    /// two `snap_cache.release` calls), filling `self.pending_blobs` and `self.pending_end`. Only called
+    /// when `self.remaining` is non-empty (`next` checks first).
+    fn plan_commit(&mut self) -> Result<(), Error> {
+        let Some((&id, rest)) = self.remaining.split_first() else {
+            // Unreachable: `next` only calls this when `self.remaining` is non-empty.
+            self.stopped = true;
+            return Ok(());
+        };
+        self.remaining = rest;
+        let commit_idx = self.commit_idx;
+        self.commit_idx += 1;
+
+        let commit = find_verified_object(self.repo, id)?
+            .try_into_commit()
+            .map_err(read_err)?;
+
+        let child_tree = commit.tree_id().map_err(read_err)?.detach();
+        let child_snap = snapshot(self.repo, child_tree, id, self.limits, self.snap_cache)?;
+
+        let ps = self.parents.get(&id).cloned().unwrap_or_default();
+        let mut base_tree: Option<ObjectId> = None;
+        let base_snap = match ps.first() {
+            Some(p0) => {
+                let p_commit = find_verified_object(self.repo, *p0)?
+                    .try_into_commit()
+                    .map_err(read_err)?;
+                let p_tree = p_commit.tree_id().map_err(read_err)?.detach();
+                base_tree = Some(p_tree);
+                snapshot(self.repo, p_tree, *p0, self.limits, self.snap_cache)?
+            }
+            None => Snapshot::new(),
+        };
+
+        let (ops, copies) = plan_ops(&base_snap, &child_snap, self.opts, !ps.is_empty());
+
+        // This commit's uses of its two snapshots are done: drop each whose last use this was.
+        self.snap_cache.release(child_tree);
+        if let Some(t) = base_tree {
+            self.snap_cache.release(t);
+        }
+
+        // Computed now (both are pure functions of the already-verified `commit`), but kept as
+        // `Result`s — see `CommitPlan`'s own doc for why their failures still surface later.
+        let metadata = build_metadata(&commit);
+        let extras = signatures_and_extras(&commit, id);
+
+        let blob_oids: Vec<ObjectId> = ops
+            .iter()
+            .filter_map(|op| match op {
+                PlannedOp::Add {
+                    content: Planned::Blob { oid, .. },
+                    ..
+                }
+                | PlannedOp::Modify {
+                    content: Planned::Blob { oid, .. },
+                    ..
+                }
+                | PlannedOp::Replace {
+                    content: Planned::Blob { oid, .. },
+                    ..
+                } => Some(*oid),
+                _ => None,
+            })
+            .collect();
+
+        self.pending_blobs = blob_oids.into_iter();
+        self.pending_end = Some(Box::new(CommitPlan {
+            id,
+            parents: ps,
+            ops,
+            copies,
+            metadata,
+            extras,
+            commit_idx,
+        }));
+        Ok(())
+    }
+
+    /// Plan one blob read: `repo.find_header(oid)`, then today's `max_blob_bytes` check — either
+    /// failure is `Err` at this position, so the refusal and its message are unchanged. The buffer is
+    /// allocated here (review 270), sized to the header's declared length.
+    fn plan_read(&self, oid: ObjectId) -> Result<(GitItem, u64), Error> {
+        let header = self.repo.find_header(oid).map_err(read_err)?;
+        let size = header.size();
+        if size > self.limits.max_blob_bytes {
+            return Err(resource_limit(
+                "a blob",
+                format!("{} bytes", self.limits.max_blob_bytes),
+            ));
+        }
+        let buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        Ok((GitItem::Blob { oid, buf }, size))
+    }
+}
+
+impl Iterator for Planner<'_> {
+    type Item = Result<(GitItem, u64), Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.stopped {
+                return None;
+            }
+            if let Some(oid) = self.pending_blobs.next() {
+                return Some(self.plan_read(oid));
+            }
+            if let Some(plan) = self.pending_end.take() {
+                return Some(Ok((GitItem::CommitEnd(plan), 0)));
+            }
+            if self.remaining.is_empty() {
+                self.stopped = true;
+                return None;
+            }
+            match self.plan_commit() {
+                Ok(()) => {} // `pending_blobs`/`pending_end` are now set; loop to yield them.
+                Err(e) => {
+                    self.stopped = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+}
+
+/// A pool of per-worker `gix::Repository` handles (RFC 025 D-5, review 278): each capped at
+/// [`WORKER_PACK_CACHE_BYTES`] of pack cache and no object cache, whatever the repository's own
+/// configuration says, so `workers` handles together hold at most 48 MiB of pack cache and a
+/// repository's own setting cannot multiply by the worker count.
+struct HandlePool {
+    sync: gix::ThreadSafeRepository,
+    handles: Mutex<Vec<gix::Repository>>,
+}
+
+impl HandlePool {
+    fn new(repo: &gix::Repository, workers: usize) -> Self {
+        let sync = repo.clone().into_sync();
+        let handles = (0..workers.max(1))
+            .map(|_| capped_handle(sync.to_thread_local()))
+            .collect();
+        Self {
+            sync,
+            handles: Mutex::new(handles),
+        }
+    }
+
+    /// Takes one handle, making a new one the same way if the pool is somehow empty (it never should
+    /// be: exactly `workers` handles are made, and at most `workers` workers ever call this at once).
+    /// The lock is never held across a read — see `read_git_item`.
+    fn take(&self) -> gix::Repository {
+        // Never held across a read: nothing under this lock can itself panic, so it is never left
+        // poisoned (the same reasoning `brygge_ir::parallel`'s own queue lock relies on).
+        #[allow(clippy::expect_used)]
+        let popped = self
+            .handles
+            .lock()
+            .expect("this pool's own handle lock")
+            .pop();
+        popped.unwrap_or_else(|| capped_handle(self.sync.to_thread_local()))
+    }
+
+    /// Pushes a handle back, on success and on error alike (every `read_git_item` call does this).
+    fn give_back(&self, h: gix::Repository) {
+        #[allow(clippy::expect_used)]
+        self.handles
+            .lock()
+            .expect("this pool's own handle lock")
+            .push(h);
+    }
+}
+
+/// Caps one handle's pack cache at [`WORKER_PACK_CACHE_BYTES`] and disables its object cache, whatever
+/// the repository's own configuration says (review 278).
+fn capped_handle(mut h: gix::Repository) -> gix::Repository {
+    h.objects.set_pack_cache(|| {
+        Box::new(gix::odb::pack::cache::lru::StaticLinkedList::<64>::new(
+            WORKER_PACK_CACHE_BYTES,
+        ))
+    });
+    h.object_cache_size(0);
+    h
+}
+
+/// The reader `f`, on a worker (RFC 025 D-5): today's blob read, its errors and its messages, unchanged.
+/// A handle is always pushed back to `pool`, on success and on error. `GitItem::CommitEnd` passes
+/// straight through — nothing to read.
+fn read_git_item(pool: &HandlePool, item: GitItem) -> Result<GitRead, Error> {
+    match item {
+        GitItem::CommitEnd(plan) => Ok(GitRead::CommitEnd(plan)),
+        GitItem::Blob { oid, mut buf } => {
+            let h = pool.take();
+            let outcome = find_verified_object(&h, oid)
+                .and_then(|o| o.try_into_blob().map_err(read_err))
+                .map(|blob| {
+                    buf.extend_from_slice(&blob.data);
+                    // gix's own buffer is freed here, not kept by the handle, so no handle keeps a
+                    // buffer as large as the largest blob it has read.
+                    drop(blob.detach());
+                    buf
+                });
+            pool.give_back(h);
+            outcome.map(GitRead::Blob)
+        }
+    }
+}
+
+/// Turns each planned op into a [`PathOp`], filling every [`Planned::Blob`] with the next id `pending`
+/// holds, in order (RFC 025 D-5) — the same order [`Planner::plan_commit`] queued this commit's blob
+/// reads in, which is the order `plan_ops` discovered them in, which is `child`'s own (`BTreeMap`) order
+/// — unchanged from today's `diff_to_ops`.
+fn fill_ops(ops: Vec<PlannedOp>, pending: &mut Vec<BlobId>) -> Vec<PathOp> {
+    let mut ids = std::mem::take(pending).into_iter();
+    let filled = ops.into_iter().map(|op| fill_op(op, &mut ids)).collect();
+    debug_assert!(
+        ids.next().is_none(),
+        "one pending blob id per Planned::Blob, in plan order"
+    );
+    filled
+}
+
+fn fill_op(op: PlannedOp, ids: &mut std::vec::IntoIter<BlobId>) -> PathOp {
+    match op {
+        PlannedOp::Add {
+            path,
+            content,
+            status,
+        } => PathOp::Add {
+            path,
+            content: fill_content(content, ids),
+            status,
+        },
+        PlannedOp::Modify {
+            path,
+            content,
+            status,
+        } => PathOp::Modify {
+            path,
+            content: fill_content(content, ids),
+            status,
+        },
+        PlannedOp::Delete { path, status } => PathOp::Delete { path, status },
+        PlannedOp::Replace {
+            path,
+            content,
+            status,
+        } => PathOp::Replace {
+            path,
+            content: fill_content(content, ids),
+            status,
+        },
+    }
+}
+
+fn fill_content(content: Planned, ids: &mut std::vec::IntoIter<BlobId>) -> Content {
+    match content {
+        Planned::Ready(c) => c,
+        Planned::Blob { mode, .. } => {
+            #[allow(clippy::expect_used)]
+            let blob = ids
+                .next()
+                .expect("one pending blob id per Planned::Blob, in plan order");
+            Content::blob(blob, mode)
+        }
+    }
 }
 
 /// The result of sizing the "commits reachable only from dropped refs" loss record (CR-05).
@@ -1004,7 +1451,7 @@ fn count_snapshot_uses(
 /// The raw mode `gix::objs::tree::EntryKind::Commit` normalizes to — Git's own tree-entry mode for a
 /// gitlink (a submodule), fixed by the Git tree-object format itself, not an implementation detail of
 /// this crate's `gix` dependency. `Snapshot` stores every leaf entry's mode as a plain `u32` (blob,
-/// executable blob, symlink or gitlink alike), so this is how [`diff_to_ops`] tells a submodule apart
+/// executable blob, symlink or gitlink alike), so this is how [`plan_ops`] tells a submodule apart
 /// from a blob once the kind information `walk_tree` had is gone (RFC 021 D-3).
 const GITLINK_MODE: u32 = 0o160_000;
 
@@ -1094,7 +1541,7 @@ fn walk_tree(
                 // RFC 021 D-3 (batch G): a gitlink (`EntryKind::Commit`) is carried, not refused — its
                 // `oid` *is* the pinned commit id, embedded directly in the tree entry, so this never
                 // reads, fetches or recurses into the other repository. It joins the flat snapshot
-                // exactly like any other leaf entry, caught below with blobs and symlinks; `diff_to_ops`
+                // exactly like any other leaf entry, caught below with blobs and symlinks; `plan_ops`
                 // tells it apart from a blob by `mode` alone ([`is_gitlink_mode`]).
                 _ => {
                     // CR-03 §2.3.4: valid UTF-8 paths cannot collide at this point (git trees disallow
@@ -1113,19 +1560,19 @@ fn walk_tree(
     Ok(())
 }
 
-/// Diff `base` → `child` into literal path operations (all *Stated*), plus — only if
-/// `opts.infer_renames` — marked *Derived* copy records for exact-content moves, each naming
-/// `from_parent` (the atom's first parent, already added to `builder`) as `from_atom`. The literal
-/// delete+add always remain; a copy record sits beside them, never in place of them (RFC 004 D-3).
-fn diff_to_ops(
-    repo: &gix::Repository,
+/// Diff `base` → `child` into literal planned path operations (all *Stated*), plus — only if
+/// `opts.infer_renames` — planned copy candidates for exact-content moves (RFC 025 D-5: `diff_to_ops`
+/// split in two). `has_parent` stands in for "there is a first parent to name as `from_atom`" (today's
+/// `from_parent: Option<AtomId>` test): a root commit's base snapshot is always empty, so the rename
+/// loop below never actually triggers for one regardless. The literal delete+add always remain; a copy
+/// candidate sits beside them, never in place of them (RFC 004 D-3). Blob content is never read here —
+/// see [`Planned::Blob`] and `fill_ops`.
+fn plan_ops(
     base: &Snapshot,
     child: &Snapshot,
     opts: &Options,
-    limits: &Limits,
-    builder: &mut IrBuilder,
-    from_parent: Option<AtomId>,
-) -> Result<(Vec<PathOp>, Vec<CopyRecord>), Error> {
+    has_parent: bool,
+) -> (Vec<PlannedOp>, Vec<PlannedCopy>) {
     let mut ops = Vec::new();
     let mut added_by_oid: BTreeMap<ObjectId, Vec<String>> = BTreeMap::new();
     let mut deleted_by_oid: BTreeMap<ObjectId, Vec<String>> = BTreeMap::new();
@@ -1134,8 +1581,8 @@ fn diff_to_ops(
         let child_is_submodule = *mode == GITLINK_MODE;
         match base.get(path) {
             None => {
-                let content = content_for(repo, *oid, *mode, limits, builder)?;
-                ops.push(PathOp::Add {
+                let content = planned_content_for(*oid, *mode);
+                ops.push(PlannedOp::Add {
                     path: path.clone(),
                     content,
                     status: EpistemicStatus::Stated,
@@ -1152,15 +1599,15 @@ fn diff_to_ops(
                 if base_is_submodule != child_is_submodule {
                     // A change of kind at one path is always `Replace` (RFC 021 D-1): `Modify` keeps the
                     // content's kind, whether blob or submodule, whatever else about it changed.
-                    let content = content_for(repo, *oid, *mode, limits, builder)?;
-                    ops.push(PathOp::Replace {
+                    let content = planned_content_for(*oid, *mode);
+                    ops.push(PlannedOp::Replace {
                         path: path.clone(),
                         content,
                         status: EpistemicStatus::Stated,
                     });
                 } else if base_oid != oid || base_mode != mode {
-                    let content = content_for(repo, *oid, *mode, limits, builder)?;
-                    ops.push(PathOp::Modify {
+                    let content = planned_content_for(*oid, *mode);
+                    ops.push(PlannedOp::Modify {
                         path: path.clone(),
                         content,
                         status: EpistemicStatus::Stated,
@@ -1171,7 +1618,7 @@ fn diff_to_ops(
     }
     for (path, (oid, mode)) in base {
         if !child.contains_key(path) {
-            ops.push(PathOp::Delete {
+            ops.push(PlannedOp::Delete {
                 path: path.clone(),
                 status: EpistemicStatus::Stated,
             });
@@ -1182,77 +1629,41 @@ fn diff_to_ops(
     }
 
     let mut copies = Vec::new();
-    if opts.infer_renames {
-        // Exact-content moves only (RFC 004 D-3, OQ-A). A copy record is emitted **only** when a blob
-        // deleted at exactly one path reappears added at exactly one path — an unambiguous 1:1 move,
-        // and only when there is a parent to name as `from_atom` (a root commit's base snapshot is
-        // always empty, so this never actually triggers for a root). An ambiguous many-to-many
-        // identical-content case (the same bytes deleted at several paths and added at several) is left
-        // unmarked: brygge does not guess which path became which. Nothing is lost by declining — the
-        // literal delete+add ops remain (D-3). Similarity-based detection above exact content is OQ-A,
-        // deferred until a consumer can give a threshold a fitness signal.
-        if let Some(from_atom) = from_parent {
-            for (oid, froms) in &deleted_by_oid {
-                let [from] = froms.as_slice() else {
-                    continue; // this blob was deleted at several paths — ambiguous, decline to guess
-                };
-                let Some([to]) = added_by_oid.get(oid).map(Vec::as_slice) else {
-                    continue; // not re-added, or re-added at several paths — decline to guess
-                };
-                copies.push(CopyRecord {
-                    from: from.clone(),
-                    from_atom,
-                    to: to.clone(),
-                    status: EpistemicStatus::Derived(Derivation {
-                        kind: DerivationKind::InferredRename,
-                        by: DECODER.to_string(),
-                        decoder_version: decoder_version().to_string(),
-                        params: opts.as_params(),
-                        confidence: Some(100),
-                    }),
-                });
-            }
+    if opts.infer_renames && has_parent {
+        // Exact-content moves only (RFC 004 D-3, OQ-A). A copy candidate is recorded **only** when a
+        // blob deleted at exactly one path reappears added at exactly one path — an unambiguous 1:1
+        // move. An ambiguous many-to-many identical-content case (the same bytes deleted at several
+        // paths and added at several) is left unmarked: brygge does not guess which path became which.
+        // Nothing is lost by declining — the literal delete+add ops remain (D-3). Similarity-based
+        // detection above exact content is OQ-A, deferred until a consumer can give a threshold a
+        // fitness signal.
+        for (oid, froms) in &deleted_by_oid {
+            let [from] = froms.as_slice() else {
+                continue; // this blob was deleted at several paths — ambiguous, decline to guess
+            };
+            let Some([to]) = added_by_oid.get(oid).map(Vec::as_slice) else {
+                continue; // not re-added, or re-added at several paths — decline to guess
+            };
+            copies.push(PlannedCopy {
+                from: from.clone(),
+                to: to.clone(),
+            });
         }
     }
-    Ok((ops, copies))
+    (ops, copies)
 }
 
 /// What `path` holds, told apart by `mode` alone (RFC 021 D-3): a submodule's pinned commit id is the
 /// tree entry's own `oid`, read directly — never a blob lookup, since a gitlink's `oid` names a commit
 /// in another repository, which this decoder never opens, fetches or recurses into (a commit id no
-/// object in this repository has is normal for a submodule). Any other mode reads the blob's bytes, as
-/// before this RFC.
-fn content_for(
-    repo: &gix::Repository,
-    oid: ObjectId,
-    mode: u32,
-    limits: &Limits,
-    builder: &mut IrBuilder,
-) -> Result<Content, Error> {
+/// object in this repository has is normal for a submodule) — so it is already [`Planned::Ready`]. Any
+/// other mode becomes [`Planned::Blob`]: its bytes are read later, on a worker (RFC 025 D-5).
+fn planned_content_for(oid: ObjectId, mode: u32) -> Planned {
     if mode == GITLINK_MODE {
-        Ok(Content::submodule(oid.as_bytes().to_vec()))
+        Planned::Ready(Content::submodule(oid.as_bytes().to_vec()))
     } else {
-        let blob = builder.add_blob(blob_bytes(repo, oid, limits)?)?;
-        Ok(Content::blob(blob, mode))
+        Planned::Blob { oid, mode }
     }
-}
-
-/// Read one blob's bytes, refusing before allocation if it exceeds `limits.max_blob_bytes` (RFC 010
-/// CR-10) — checked from the object **header** (`find_header`, which gives the size without inflating
-/// the blob), not after a full read.
-fn blob_bytes(repo: &gix::Repository, oid: ObjectId, limits: &Limits) -> Result<Vec<u8>, Error> {
-    let header = repo.find_header(oid).map_err(read_err)?;
-    if header.size() > limits.max_blob_bytes {
-        return Err(resource_limit(
-            "a blob",
-            format!("{} bytes", limits.max_blob_bytes),
-        ));
-    }
-    Ok(find_verified_object(repo, oid)?
-        .try_into_blob()
-        .map_err(read_err)?
-        .data
-        .clone())
 }
 
 /// Parse the seconds field of a raw signature `time` string strictly (CR-16 R-1, handoff §3.1c amended).
