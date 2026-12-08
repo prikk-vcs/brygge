@@ -15,6 +15,10 @@ Every handoff adds its own entry in its own commit.
   are in flight, however large the artifact; the measured peak grew by 15 to 26 MiB. The whole artifact's digest
   is still computed in order. Every result is unchanged.
 
+- **`decode hg` is faster** (RFC 025 D-4): it keeps the last changelog and manifest revision it rebuilt, as
+  Mercurial itself does, instead of rebuilding each from its full delta chain every time, and reuses the parent
+  changeset it has just read (tortoisehg-thg: 69.7 s to 49.0 s). Every result is unchanged.
+
 ## [0.13.2] — 2026-12-07
 
 **encode git writes what brygge decided.** `encode git` took the shape of the repository it writes from the
