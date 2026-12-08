@@ -305,11 +305,16 @@ IR will hold anyway, and the read-ahead goes at most two windows past the commit
 |---|---:|---|
 | D-3, verify | 24 MiB | no |
 | D-4, Mercurial | two manifests | no |
-| D-5, Git contents | 96 MiB (48 MiB of windows, 48 MiB of worker pack caches), plus the read-ahead plans | no, beyond metadata (RFC 015 D-3) |
+| D-5, Git contents | 128 MiB: 48 MiB of windows, 48 MiB of worker pack caches, and 32 MiB of gix's working buffers for the window being read (review 279); measured +45 to +55 MiB (jq, eza) and +124 MiB (fish-shell) | no, beyond metadata (RFC 015 D-3); a crafted pack whose deltas name large bases is RR-total-memory's |
 | D-6, the writer | 32 MiB less than today | no |
 
 **The cut's peak gate:** each changed command's median peak stays within 110% of 0.13.2's, plus the figure in
 this table for its stage.
+- **Per command:** `decode git` and `encode git` (which decodes its result) 128 MiB; `verify` 24 MiB; `decode hg`
+  none beyond the 10%.
+- **Review 279:** the 96 MiB first written for D-5 left out gix's working buffers. A read holds its result in gix's
+  buffer while it is copied, and a delta read also holds its base. `MALLOC_ARENA_MAX=1` did not lower fish-shell's
+  peak, so this is live memory, not allocator retention.
 
 ### D-8 — The proof
 
