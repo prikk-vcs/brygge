@@ -3152,3 +3152,311 @@ fn missing_object_without_promisor() {
         other => panic!("expected MissingObject, got {other:?}"),
     }
 }
+
+// ---- RFC 025 D-5/D-8: blob reads move to workers, but never the bytes or the first failure --------
+
+/// A repository combining a merge, a rename candidate (a delete and an add of identical bytes), a
+/// gitlink, and the same blob at two paths — no single existing fixture in this file covers all four,
+/// per the handoff for this check.
+fn build_g_same_bytes_fixture() -> TempRepo {
+    let r = TempRepo::new();
+    r.write("shared-a.txt", "shared content\n");
+    r.write("shared-b.txt", "shared content\n"); // the same blob at two paths
+    r.write("base.txt", "base\n");
+    r.commit_all("initial");
+
+    r.git(&["checkout", "-q", "-b", "feature"]);
+    r.write("feature.txt", "feature\n");
+    r.commit_all("feature work");
+
+    r.git(&["checkout", "-q", "main"]);
+    std::fs::remove_file(r.path().join("base.txt")).unwrap();
+    r.write("renamed.txt", "base\n"); // a rename candidate: the same bytes as the deleted base.txt
+    r.commit_all("rename base to renamed");
+
+    r.git(&[
+        "-c",
+        "commit.gpgsign=false",
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "merge feature",
+        "feature",
+    ]);
+    r.set_cacheinfo("160000", GHOST_COMMIT, "sub");
+    r.commit_index("add gitlink");
+    r
+}
+
+/// Asserts `decode_with_workers` gives the same `brygge_ir::to_bytes` for `workers` 1, 2 and 8.
+fn assert_same_bytes_across_workers(path: &Path, opts: &Options, storage: &Storage) {
+    let base = brygge_ir::to_bytes(
+        &decode_with_workers(path, opts, &Limits::default(), storage, None, 1)
+            .expect("decode with workers = 1"),
+    );
+    for workers in [2, 8] {
+        let got = brygge_ir::to_bytes(
+            &decode_with_workers(path, opts, &Limits::default(), storage, None, workers)
+                .expect("decode with the same repository and options, a different worker count"),
+        );
+        assert_eq!(
+            base, got,
+            "workers = {workers} must give the same bytes as workers = 1"
+        );
+    }
+}
+
+#[test]
+fn g_same_bytes_across_workers_with_default_options() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let r = build_g_same_bytes_fixture();
+    assert_same_bytes_across_workers(r.path(), &Options::default(), &Storage::Memory);
+}
+
+#[test]
+fn g_same_bytes_across_workers_with_infer_renames_on() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let r = build_g_same_bytes_fixture();
+    let opts = Options {
+        infer_renames: true,
+        rename_threshold: 100,
+        carry_extra_namespaces: Vec::new(),
+    };
+    assert_same_bytes_across_workers(r.path(), &opts, &Storage::Memory);
+}
+
+#[test]
+fn g_same_bytes_across_workers_decoded_to_storage_spill() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    let r = build_g_same_bytes_fixture();
+    let dir = std::env::temp_dir().join(format!(
+        "brygge-git-test-g-spill-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_same_bytes_across_workers(r.path(), &Options::default(), &Storage::Spill(dir.clone()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn g_same_bytes_across_workers_several_commits_share_one_window() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    // Five commits, each adding one ~1 MiB file: all their blob reads (and `CommitEnd`s) fall in one
+    // 16 MiB `READ_WINDOW`, well under its bound.
+    let r = TempRepo::new();
+    for i in 0..5 {
+        r.write(&format!("f{i}.bin"), &"x".repeat(1_000_000));
+        r.commit_all(&format!("c{i}"));
+    }
+    assert_same_bytes_across_workers(r.path(), &Options::default(), &Storage::Memory);
+}
+
+#[test]
+fn g_same_bytes_across_workers_one_blob_over_the_window_is_its_own_window() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    // One blob over `READ_WINDOW` (16 MiB): the puller's own rule (`parallel.rs`) takes the first item
+    // pulled whatever its weight, so this blob forms a window of its own, alongside smaller commits
+    // before and after it that each form ordinary windows.
+    let r = TempRepo::new();
+    r.write("small-before.txt", "small\n");
+    r.commit_all("c0");
+    r.write("huge.bin", &"x".repeat(17 * 1024 * 1024));
+    r.commit_all("c1: the oversized blob");
+    r.write("small-after.txt", "small too\n");
+    r.commit_all("c2");
+    assert_same_bytes_across_workers(r.path(), &Options::default(), &Storage::Memory);
+}
+
+// ---- RFC 025 D-8: the first failure in item order is unchanged by `workers` ------------------------
+
+/// Retargets the loose object at `path` so its id no longer matches its content (as
+/// `a_retargeted_loose_object_is_refused_naming_the_id` does inline): returns the retargeted id.
+fn retarget_blob(r: &TempRepo, path: &str) -> String {
+    let victim_blob = r.git(&["hash-object", "--", path]);
+    let attacker_blob = git_stdin(
+        r.path(),
+        &["hash-object", "-w", "--stdin"],
+        b"attacker content, different from the victim\n",
+    );
+    assert_ne!(victim_blob, attacker_blob);
+    let loose_path = |sha: &str| {
+        r.path()
+            .join(".git")
+            .join("objects")
+            .join(&sha[..2])
+            .join(&sha[2..])
+    };
+    let victim_path = loose_path(&victim_blob);
+    let attacker_path = loose_path(&attacker_blob);
+    assert!(victim_path.exists(), "victim blob must be loose");
+    assert!(attacker_path.exists(), "attacker blob must be loose");
+    let attacker_bytes = std::fs::read(&attacker_path).unwrap();
+    let mut perms = std::fs::metadata(&victim_path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&victim_path, perms).unwrap();
+    std::fs::write(&victim_path, attacker_bytes).unwrap();
+    victim_blob
+}
+
+/// As [`commit_tree`], but naming a parent, for a second commit built from loose `git mktree` plumbing.
+fn commit_tree_with_parent(r: &TempRepo, tree: &str, parent: &str, msg: &str) -> String {
+    let commit = git_stdin(
+        r.path(),
+        &["commit-tree", tree, "-p", parent, "-m", msg],
+        b"",
+    );
+    r.git(&["update-ref", "refs/heads/main", &commit]);
+    commit
+}
+
+/// Asserts that `decode_with_workers` at `workers` 1 and 8 both fail, and fail the same way.
+fn assert_same_first_failure(path: &Path, opts: &Options, limits: &Limits, check: impl Fn(&Error)) {
+    for workers in [1, 8] {
+        let err = decode_with_workers(path, opts, limits, &Storage::Memory, None, workers)
+            .expect_err("expected an error");
+        check(&err);
+    }
+}
+
+#[test]
+fn g_same_first_failure_crafted_blob_before_a_later_tree_over_the_limit() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    // Checked against the base binary (`main` at 96f6dd8, before this branch): `Error::Read`,
+    // `"object <id> does not match its content (corrupt or crafted repository)"`, naming the crafted
+    // blob's own id — never the tree limit that commit B, planned and read only afterward, would
+    // otherwise hit.
+    let r = TempRepo::new();
+    r.write("crafted.txt", "victim content\n");
+    r.commit_all("commit A: the crafted blob");
+    let commit_a = r.git(&["rev-parse", "HEAD"]);
+    let victim_blob = retarget_blob(&r, "crafted.txt");
+
+    let tree = build_flat_tree(&r, 5);
+    commit_tree_with_parent(&r, &tree, &commit_a, "commit B: tree over the limit");
+
+    let limits = Limits {
+        max_tree_entries: 2,
+        ..Limits::default()
+    };
+    assert_same_first_failure(r.path(), &Options::default(), &limits, |err| match err {
+        Error::Read(msg) => {
+            assert!(msg.contains(&victim_blob), "names the crafted id: {msg}");
+            assert!(
+                msg.contains("does not match its content"),
+                "the crafted-object message: {msg}"
+            );
+        }
+        other => panic!("expected Error::Read naming the crafted blob, got {other:?}"),
+    });
+}
+
+#[test]
+fn g_same_first_failure_tree_over_the_limit_before_a_later_crafted_blob() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    // Checked against the base binary: `Error::ResourceLimit { what: "one tree in this repository",
+    // ceiling: "2 entries" }` — commit A's own planning failure, before commit B (holding the crafted
+    // blob) is ever planned or read.
+    let r = TempRepo::new();
+    let tree = build_flat_tree(&r, 5);
+    let _commit_a = commit_tree(&r, &tree, "commit A: tree over the limit");
+
+    r.write("crafted.txt", "victim content\n");
+    r.commit_all("commit B: the crafted blob");
+    let _victim_blob = retarget_blob(&r, "crafted.txt");
+
+    let limits = Limits {
+        max_tree_entries: 2,
+        ..Limits::default()
+    };
+    assert_same_first_failure(r.path(), &Options::default(), &limits, |err| match err {
+        Error::ResourceLimit { what, ceiling } => {
+            assert_eq!(what, "one tree in this repository");
+            assert_eq!(ceiling, "2 entries");
+        }
+        other => panic!("expected the tree-entry ResourceLimit, got {other:?}"),
+    });
+}
+
+#[test]
+fn g_same_first_failure_oversized_blob_before_a_crafted_blob_in_the_same_commit() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    // Checked against the base binary: `Error::ResourceLimit { what: "a blob", ceiling: "1024 bytes"
+    // }` — the oversized blob's path sorts first (plan order is the child snapshot's own, path-sorted,
+    // order), so its header-size refusal fires before the crafted blob at the later path is ever read.
+    let r = TempRepo::new();
+    r.write("aaa-big.bin", &"x".repeat(5_000_000));
+    r.write("zzz-crafted.txt", "victim content\n");
+    r.commit_all("commit: oversized then crafted");
+    let _victim_blob = retarget_blob(&r, "zzz-crafted.txt");
+
+    let limits = Limits {
+        max_blob_bytes: 1024,
+        ..Limits::default()
+    };
+    assert_same_first_failure(r.path(), &Options::default(), &limits, |err| match err {
+        Error::ResourceLimit { what, ceiling } => {
+            assert_eq!(what, "a blob");
+            assert_eq!(ceiling, "1024 bytes");
+        }
+        other => panic!("expected the blob-size ResourceLimit, got {other:?}"),
+    });
+}
+
+#[test]
+fn g_same_first_failure_missing_blob_before_a_crafted_blob_in_the_same_commit() {
+    if !git_available() {
+        eprintln!("skipping: git not on PATH");
+        return;
+    }
+    // Checked against the base binary: `Error::MissingObject`, naming the missing blob's own id — the
+    // missing blob's path sorts first, so its read fails before the crafted blob at the later path is
+    // ever reached.
+    let r = TempRepo::new();
+    r.write("aaa-missing.txt", "will be deleted\n");
+    r.write("zzz-crafted.txt", "victim content\n");
+    r.commit_all("commit: missing then crafted");
+    let missing_blob = r.git(&["rev-parse", "HEAD:aaa-missing.txt"]);
+    let (dir2, rest) = missing_blob.split_at(2);
+    let loose_path = r.dir.join(".git").join("objects").join(dir2).join(rest);
+    assert!(loose_path.is_file(), "expected a loose object");
+    std::fs::remove_file(&loose_path).unwrap();
+    let _victim_blob = retarget_blob(&r, "zzz-crafted.txt");
+
+    assert_same_first_failure(
+        r.path(),
+        &Options::default(),
+        &Limits::default(),
+        |err| match err {
+            Error::MissingObject { id } => assert_eq!(*id, missing_blob),
+            other => panic!("expected MissingObject naming the missing blob, got {other:?}"),
+        },
+    );
+}
