@@ -20,9 +20,10 @@ Every handoff adds its own entry in its own commit.
   changeset it has just read (tortoisehg-thg: 69.7 s to 49.0 s). Every result is unchanged.
 
 - **`decode git` is faster** (RFC 025 D-5): it reads file contents on up to 8 threads while it walks the next
-  commits' trees, and still adds every file and commit in order (fish-shell: 50.7 s to 37.0 s). At most
-  96 MiB more memory, however large the repository; the measured peak grew by 124 MiB. Every result is
-  unchanged.
+  commits' trees, and still adds every file and commit in order (fish-shell: 50.7 s to 37.0 s). At most 48 MiB
+  of file contents are in flight, and each of the up to 8 readers keeps a 6 MiB cache of its own, however large
+  the repository; the measured peak grew by 45 to 55 MiB on jq and eza, and by 124 MiB on fish-shell. Every
+  result is unchanged.
 
 ## [0.13.2] — 2026-12-07
 
