@@ -40,6 +40,25 @@ Each item stays in "Not in scope", so it can come back later as a measured decis
   - **W:** the writer's compressed output.
   - **G:** a blob's bytes, sized by its header.
 
+**Refinement at the batch G handoff (the architect, 2026-12-08, review 278), D-5 and D-7:**
+- **The header check moves to gathering:**
+  - **What happens there:** the size from `find_header` and the `max_blob_bytes` refusal now run on the main
+    thread, when the read is gathered, before its buffer is allocated.
+  - **Why:** D-2's allocation rule needs the size first, and a blob over the ceiling must be refused before
+    anything is allocated for it.
+  - **What stays the same:** the refusal, its message and its position. The worker does the read and the
+    object-id check.
+- **Each worker's own gix handle has a fixed, small cache:**
+  - **The pack cache:** 6 MiB, and no object cache, whatever the repository's configuration says.
+  - **Why:** with gix's default of up to 96 MiB per handle, eight handles could add 768 MiB. A repository's own
+    configuration could also multiply its cache size by the number of workers.
+  - **Where the handles come from:** they are made once per decode, and reused.
+- **No handle keeps gix's read buffer.** After each read the bytes are copied into the buffer the main thread
+  allocated. gix's buffer is then freed, so no worker keeps a buffer as large as the largest blob it has read.
+- **The sink adds each blob as it arrives,** in today's `add_blob` order, and the atom at the commit's end. A blob's
+  bytes are freed as soon as they are stored.
+- **D-7's D-5 row** is 96 MiB: 48 MiB of windows and 48 MiB of worker pack caches.
+
 **What it rests on:**
 - **the owner's question** (2026-12-06): "Is there any possibility to improve performance? For example, can rayon
   crate boost encoding or decoding on IR safely enough?";
@@ -237,14 +256,17 @@ the batch is not merged (D-8).
 
 **The planned reads run through D-2:**
 - **Items:** each content read, in today's order.
-- **Each item's weight:** the object's size from `find_header`. Today's `max_blob_bytes` check stays where it is
-  in `blob_bytes`, now run by the worker, so the refusal and its message are unchanged.
+- **Each item's weight:** the object's size from `find_header`. Today's `max_blob_bytes` check runs when the item is
+  gathered, before its buffer is allocated, so the refusal and its message are unchanged (the refinement at the
+  batch G handoff).
 - **The window:** 16 MiB.
-- **`f`:** today's `blob_bytes`, run on the worker's own repository handle.
-  - **What it does:** the header check, the read, and the object-id check (`find_verified_object`).
+- **`f`:** today's read, run on the worker's own repository handle.
+  - **What it does:** the read and the object-id check (`find_verified_object`), into the buffer the main thread
+    allocated.
   - **The handle:** made from `ThreadSafeRepository` with `to_thread_local`. gix's `parallel` feature is already
     on, so no new feature is needed.
-- **`sink`:** collects one commit's contents. When a commit's contents are complete, the main thread applies it.
+- **`sink`:** adds each blob as it arrives, in today's order, and applies the commit at its end item (the
+  refinement at the batch G handoff).
 
 **The pipeline:**
 - While a window is read, the main thread plans the commits after it: it walks their trees and diffs them.
@@ -252,7 +274,8 @@ the batch is not merged (D-8).
   earlier item failed. Today, the walk of commit *k* comes after every read of commit *k−1* and before commit
   *k*'s own reads, and that order is kept.
 
-**Memory:** at most 3 × 16 MiB = 48 MiB more, plus the plans of the commits read ahead. Those plans are metadata the
+**Memory:** at most 3 × 16 MiB = 48 MiB more, plus 48 MiB of worker pack caches (the refinement at the batch G
+handoff), plus the plans of the commits read ahead. Those plans are metadata the
 IR will hold anyway, and the read-ahead goes at most two windows past the commit being applied.
 
 **Not changed:**
@@ -282,7 +305,7 @@ IR will hold anyway, and the read-ahead goes at most two windows past the commit
 |---|---:|---|
 | D-3, verify | 24 MiB | no |
 | D-4, Mercurial | two manifests | no |
-| D-5, Git contents | 48 MiB, plus the read-ahead plans | no, beyond metadata (RFC 015 D-3) |
+| D-5, Git contents | 96 MiB (48 MiB of windows, 48 MiB of worker pack caches), plus the read-ahead plans | no, beyond metadata (RFC 015 D-3) |
 | D-6, the writer | 32 MiB less than today | no |
 
 **The cut's peak gate:** each changed command's median peak stays within 110% of 0.13.2's, plus the figure in
