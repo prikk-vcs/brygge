@@ -3484,6 +3484,25 @@ fn run_encode_git_with_check(
     let default_branch = encode_git::choose_default_branch(ir);
 
     let parent = out.parent().filter(|p| !p.as_os_str().is_empty());
+    // `partial` must be absolute because `git init` and `git fast-import` run with `partial` as their
+    // working directory and are also given `--git-dir=<partial>`, so a relative one would be resolved
+    // twice (review 284; broken in 0.13.2). `std::path::absolute`, not `canonicalize`: it does not
+    // resolve symbolic links, so the path stays the one the user named.
+    let base_dir = match parent {
+        Some(d) => std::path::absolute(d),
+        None => std::env::current_dir(),
+    };
+    let base_dir = match base_dir {
+        Ok(d) => d,
+        Err(e) => {
+            release_git_env(guard, &env);
+            output::stderr(&format!(
+                "cannot resolve the directory beside {}: {e}",
+                out.display()
+            ));
+            return exit::FAILURE;
+        }
+    };
     let partial = {
         let out_name = out.file_name().map_or_else(
             || "encode-git".to_string(),
@@ -3493,8 +3512,7 @@ fn run_encode_git_with_check(
         let mut p = None;
         for attempt in 0..64u32 {
             let base_name = format!("{out_name}.partial-{pid}-{attempt}");
-            let candidate =
-                parent.map_or_else(|| PathBuf::from(&base_name), |d| d.join(&base_name));
+            let candidate = base_dir.join(&base_name);
             match std::fs::create_dir(&candidate) {
                 Ok(()) => {
                     p = Some(candidate);
