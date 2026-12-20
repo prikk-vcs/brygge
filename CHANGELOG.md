@@ -8,6 +8,13 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`cargo install --locked brygge` warned that `serde`, `serde_core` and `serde_derive` 1.0.229 are yanked**
+  (every release up to 0.14.0, since their authors withdrew that version on 2026-12-08, for how older Rust
+  versions resolve it, not for security): brygge never builds them, so no binary was affected. The lockfile now
+  names 1.0.230.
+
 ## [0.14.0] — 2026-12-20
 
 **The same bytes, sooner.** brygge is faster where it spent its time, and every result is unchanged. From
