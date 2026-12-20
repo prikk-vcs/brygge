@@ -3,6 +3,8 @@
 **Status.** **Accepted (2026-12-07)** by the owner: "Yes." Handoffs: `rfcs/handoffs/025-the-same-bytes-sooner/`.
 Proposed the same day by the architect.
 
+**Done (2026-12-20):** implemented in 0.14.0, in four batches (V, W, H and G).
+
 **The owner accepted the trade-off knowingly** (2026-12-07). Where more speed would have cost the same bytes,
 bounded memory, or the hardened refusals, this RFC takes less speed. That covers:
 - the cap of 8 threads;

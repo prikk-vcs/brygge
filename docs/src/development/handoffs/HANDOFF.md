@@ -5,7 +5,7 @@ map: what brygge is, the state at handover, the invariants you must never regres
 lives, how to build and gate it, and the prioritized backlog. Everything it references is in this
 repository; nothing load-bearing lives only in someone's head.
 
-**Date of handover:** 2026-09-12. **Updated for the 0.13.2 release, 2026-12-07.** **State:** brygge
+**Date of handover:** 2026-09-12. **Updated for the 0.14.0 release, 2026-12-20.** **State:** brygge
 **0.1.0 is released**: the decode → IR half for all four named sources, on IR contract **0.2.0**.
 **0.1.1** added Windows support and the release workflow (RFC 012), **0.2.0** bounds long Git and
 CVS histories (RFC 010), **0.3.0** reaches SVN delta dumps, Mercurial's hashed store paths and CVS branch
@@ -51,7 +51,9 @@ keeps the content a cross-version `verify --against-source` relabels in its own 
 every blob into memory, closing a gap open since 0.7.0 (a patch, threat model v0.19). **0.13.2** names the
 repository on every `git` call that `encode git` and `verify --against-target` make, and writes SHA-1 with
 `files` refs itself, so Git 3.0's announced defaults cannot break `encode git` or change its result (a
-patch, threat model v0.20). All gates are
+patch, threat model v0.20). **0.14.0** makes `verify`, `decode git` and `decode hg` faster, with every
+result unchanged: one ordered, bounded parallel pattern (`brygge_ir::parallel`), and a kept Mercurial
+revision (RFC 025, threat model v0.21). All gates are
 green, and CI enforces them on the declared MSRV. The
 encode → prikk half waits on prikk's import foundations (see §8).
 
@@ -309,9 +311,8 @@ the owner's machine twice. These rules exist so that it cannot happen again.
 `ROADMAP.md` is authoritative for scheduling, and `CHANGELOG.md` for what shipped. This section keeps only what is
 not built, and what would start it.
 
-**0.13.2, "encode git writes what brygge decided", is released** (2026-12-07), a patch on 0.13.1. **Next: 0.14.0,
-"The same bytes, sooner"** — measurement first (`rfcs/handoffs/025-the-same-bytes-sooner/measure-handoff-v1.md`),
-then RFC 025.
+**0.14.0, "The same bytes, sooner", is released** (2026-12-20): `verify`, `decode git` and `decode hg` are faster,
+and every result is unchanged (RFC 025). **Next: to be planned.**
 
 **Waiting on prikk:**
 1. **RFC 008, the prikk encoder** (Track B1). It starts when prikk's architect accepts prikk's import foundations
@@ -351,7 +352,7 @@ then RFC 025.
 - **SVN reads dumpfiles of every form** (fulltext, `--deltas`, `svnrdump`), and svndiff 1/2 are refused by name. **CVS reads a local repository**;
   `:pserver:` is refused.
 - **Git SHA-256 repositories are refused** until the Git dependency reads them.
-- The threat model is the living document, revisited every release (v0.3 for 0.1.0, v0.4 for 0.1.1, v0.5 for 0.2.0, v0.6 for 0.3.0, v0.7 for 0.3.1, v0.8 for 0.4.0, v0.9 for 0.5.0, v0.10 for 0.6.0, v0.11 for 0.7.0, re-verified for 0.7.1, v0.12 for 0.8.0, v0.13 for 0.8.1, v0.14 for 0.9.0, v0.15 for 0.10.0, v0.16 for 0.11.0, v0.17 for 0.12.0, v0.18 for 0.13.0, v0.19 for 0.13.1, v0.20 for 0.13.2).
+- The threat model is the living document, revisited every release (v0.3 for 0.1.0, v0.4 for 0.1.1, v0.5 for 0.2.0, v0.6 for 0.3.0, v0.7 for 0.3.1, v0.8 for 0.4.0, v0.9 for 0.5.0, v0.10 for 0.6.0, v0.11 for 0.7.0, re-verified for 0.7.1, v0.12 for 0.8.0, v0.13 for 0.8.1, v0.14 for 0.9.0, v0.15 for 0.10.0, v0.16 for 0.11.0, v0.17 for 0.12.0, v0.18 for 0.13.0, v0.19 for 0.13.1, v0.20 for 0.13.2, v0.21 for 0.14.0).
 
 ---
 

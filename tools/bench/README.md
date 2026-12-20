@@ -1377,6 +1377,106 @@ seen in review 168's own CI run, unrelated to this batch's files) — clean, **7
 No decoder, `brygge-ir`, or the CLI's decode path changed this cycle, so the real corpus run is not due
 (`releasing.md`); 0.13.1's row stands.
 
+### The 0.14.0 cut (request 117)
+
+**The binaries, named by their own SHA-256, never a local rebuild for the previous release** (review 195's Q-1):
+- **0.13.2:** `8be4d8a48ad33f91fc7bb8972a10f45dce2b4fce6bef1785ba985cf1bec22da1`,
+  `fixtures/previous-release/0.13.2/brygge`, taken from the x86_64 Linux archive
+  `sha256:53f168ab4db902771e93d83c6e7d12758d627dc7559069319150bdbb05d5cab6`, which is attested (the bare
+  binary has no attestation of its own);
+- **0.14.0:** `7173853c10ffa37a0cd5624a9130faf2a3246520c0d64b266258c3b501e8ad06`, this cut's own release build.
+
+RFC 025's batches V, W, H and G changed `brygge-ir`'s reader, the artifact writer, and both the Git and
+Mercurial decoders this cycle, so the real corpus run is due (review 246 §3).
+
+**Request 118 (review 284), after this measurement:** `encode git --out` with a relative path, broken in
+0.13.2, was fixed on `3ba2aa7`, then merged to `main` and fast-forwarded onto this cut. The measured build
+above is `1044f87` plus the version bump, before the fix; the actual `Release 0.14.0` commit is built from
+`3ba2aa7` plus the version bump and this cut's text. The release commit adds only request 118's fix,
+which changes where `encode git` makes its working directory, and no code the measurements above run.
+
+The release build's SHA-256:
+`3e16797ba09312279bf8651c1474da9139589d3317046bd83ccfb1b341b2852d`
+
+**eza ran clean on the first attempt.** **fish-shell and tortoisehg-thg's first attempt was confounded by
+load from other work on the shared machine** (review 234's rule; the architect ruled in review 281 that
+the 1-minute column governs, after prior request files 113-116 had stated the 15-minute column without
+correction). **fish-shell's second attempt was confounded too** (a 1-minute spike mid-leg); its third
+attempt, and tortoisehg-thg's second, both ran clean. Every reading, discarded attempts included:
+
+| Repository | Attempt | Reading | 1-min | 5-min | 15-min |
+|---|---|---|---:|---:|---:|
+| eza | 1st (clean) | before 0.13.2 leg | 11.95 | 15.61 | 16.15 |
+| eza | 1st (clean) | after 0.13.2 leg's last run | 11.40 | 15.43 | 16.09 |
+| eza | 1st (clean) | before 0.14.0 leg | 11.40 | 15.43 | 16.09 |
+| eza | 1st (clean) | after 0.14.0 leg's last run | 10.88 | 15.26 | 16.03 |
+| fish-shell | 1st (discarded) | before 0.13.2 leg | 10.88 | 15.26 | 16.03 |
+| fish-shell | 1st (discarded) | after 0.13.2 leg's last run | **19.69** | 17.02 | 16.53 |
+| fish-shell | 1st (discarded) | before 0.14.0 leg | 19.69 | 17.02 | 16.53 |
+| fish-shell | 1st (discarded) | after 0.14.0 leg's last run | **36.62** | 25.84 | 19.94 |
+| fish-shell | 2nd (discarded) | before 0.13.2 leg | 6.32 | 13.10 | 15.45 |
+| fish-shell | 2nd (discarded) | after run 1 | 7.11 | 12.07 | 14.94 |
+| fish-shell | 2nd (discarded) | after run 2 | **17.78** | 13.64 | 15.27 |
+| fish-shell | 2nd (discarded) | after run 3 | 12.11 | 12.94 | 14.94 |
+| fish-shell | 2nd (discarded) | before 0.14.0 leg | 12.11 | 12.94 | 14.94 |
+| fish-shell | 2nd (discarded) | after run 1 | 12.81 | 13.06 | 14.89 |
+| fish-shell | 2nd (discarded) | after run 2 | 12.65 | 12.94 | 14.77 |
+| fish-shell | 2nd (discarded) | after run 3 | 12.33 | 12.82 | 14.66 |
+| fish-shell | 3rd (clean) | before 0.13.2 leg's run 1 | 3.75 | 3.15 | 3.55 |
+| fish-shell | 3rd (clean) | after 0.13.2 leg's run 1 | 4.03 | 3.28 | 3.57 |
+| fish-shell | 3rd (clean) | after 0.13.2 leg's run 2 | 4.88 | 3.60 | 3.66 |
+| fish-shell | 3rd (clean) | after 0.13.2 leg's run 3 | 5.79 | 4.16 | 3.85 |
+| fish-shell | 3rd (clean) | before 0.14.0 leg's run 1 | 5.79 | 4.16 | 3.85 |
+| fish-shell | 3rd (clean) | after 0.14.0 leg's run 1 | 5.60 | 4.27 | 3.90 |
+| fish-shell | 3rd (clean) | after 0.14.0 leg's run 2 | 6.70 | 4.66 | 4.05 |
+| fish-shell | 3rd (clean) | after 0.14.0 leg's run 3 | 6.33 | 4.77 | 4.10 |
+| tortoisehg-thg | 1st (discarded) | before 0.13.2 leg | 36.62 | 25.84 | 19.94 |
+| tortoisehg-thg | 1st (discarded) | after 0.13.2 leg's last run | **18.33** | 23.32 | 20.46 |
+| tortoisehg-thg | 1st (discarded) | before 0.14.0 leg | 18.33 | 23.32 | 20.46 |
+| tortoisehg-thg | 1st (discarded) | after 0.14.0 leg's last run | **32.84** | 29.33 | 23.32 |
+| tortoisehg-thg | 2nd (clean) | before 0.13.2 leg | 6.32 | 13.10 | 15.45 |
+| tortoisehg-thg | 2nd (clean) | after run 1 | 11.08 | 13.08 | 14.66 |
+| tortoisehg-thg | 2nd (clean) | after run 2 | 9.38 | 12.18 | 14.23 |
+| tortoisehg-thg | 2nd (clean) | after run 3 | 7.76 | 11.09 | 13.69 |
+| tortoisehg-thg | 2nd (clean) | before 0.14.0 leg | 7.76 | 11.09 | 13.69 |
+| tortoisehg-thg | 2nd (clean) | after run 1 | 6.22 | 10.21 | 13.26 |
+| tortoisehg-thg | 2nd (clean) | after run 2 | 4.89 | 9.18 | 12.75 |
+| tortoisehg-thg | 2nd (clean) | after run 3 | 6.46 | 8.83 | 12.43 |
+
+(eza's own readings exceed 16 on the 15-minute column throughout; by the 1-minute column, the one the
+architect ruled governs, eza's run was always clean and was not re-run.)
+
+**The medians** (eza and tortoisehg-thg's clean attempt; fish-shell's third attempt):
+
+| Release | Repository | Artifact size | Decode time (median) | Decode peak RSS (median) | `verify` time (median) | `verify` peak RSS (median) |
+|---|---|---:|---:|---:|---:|---:|
+| 0.13.2 | eza | 10,727,410 B | 1,203 ms | 106,824 KiB | 141 ms | 17,300 KiB |
+| 0.13.2 | fish-shell | 991,301,349 B | 49,422 ms | 429,220 KiB | 9,184 ms | 81,620 KiB |
+| 0.13.2 | tortoisehg-thg | 336,240,069 B | 71,112 ms | 257,696 KiB | 3,453 ms | 57,060 KiB |
+| 0.14.0 | eza | 10,727,410 B | 756 ms (−37.2%) | 157,460 KiB (+47.4%) | 73 ms (−48.2%) | 32,092 KiB (+85.5%) |
+| 0.14.0 | fish-shell | 991,301,349 B | 34,242 ms (−30.7%) | 573,572 KiB (+33.6%) | 2,524 ms (−72.5%) | 102,312 KiB (+25.4%) |
+| 0.14.0 | tortoisehg-thg | 336,240,067 B | 47,833 ms (−32.7%) | 244,832 KiB (−5.0%) | 890 ms (−74.2%) | 71,960 KiB (+26.1%) |
+
+**tortoisehg-thg's artifact shrinks by exactly 2 bytes** (336,240,069 → 336,240,067): the same
+version-stamp effect review 247 names for Git and review 264's 0.13.0 cut note names for Hg
+(`provenance.brygge_version`/`decoder_version`, stamped from the producing binary's own crate version),
+cascading through the Hg artifact's own DEFLATE framing by 2 bytes here rather than 1.
+
+**Every command passes RFC 025 D-7's gate (as refined in `1044f87`),** each a comfortable margin under its
+allowance:
+
+| Command | Repository | Time (≤10% worse) | Peak (110% + additive, at most) | Peak (measured) |
+|---|---|---:|---:|---:|
+| `decode git` | eza | −37.2% | 248,578 KiB (+128 MiB) | 157,460 KiB |
+| `decode git` | fish-shell | −30.7% | 603,214 KiB (+128 MiB) | 573,572 KiB |
+| `decode hg` | tortoisehg-thg | −32.7% | 283,466 KiB (no additive) | 244,832 KiB |
+| `verify` | eza | −48.2% | 43,606 KiB (+24 MiB) | 32,092 KiB |
+| `verify` | fish-shell | −72.5% | 114,358 KiB (+24 MiB) | 102,312 KiB |
+| `verify` | tortoisehg-thg | −74.2% | 87,342 KiB (+24 MiB) | 71,960 KiB |
+
+**slackmoji, 0.14.0 only, an unscored row:** artifact 646,080 B, decode 53 ms / 13,284 KiB peak, `verify`
+11 ms / 8,884 KiB peak.
+
 ## Where the time goes (0.14.0 P0, request 111)
 
 Machine: AMD Ryzen 9 9950X (16 cores, 32 threads), x86_64 Linux 7.3.7-2-cachyos, rustc (workspace

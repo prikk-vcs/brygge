@@ -8,6 +8,20 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-20
+
+**The same bytes, sooner.** brygge is faster where it spent its time, and every result is unchanged. From
+0.13.2 to 0.14.0, on the measured repositories: `decode git` on fish-shell, 49.4 s to 34.2 s; `decode hg` on
+tortoisehg-thg, 71.1 s to 47.8 s; `verify` on fish-shell, 9.2 s to 2.5 s. `decode hg` keeps the last revision it
+rebuilt, as Mercurial does. `verify`, `decode git`'s file reads and the artifact writer work on up to 8
+threads through one pattern that hands every result back in order, so every artifact, report and refusal is
+byte-identical to 0.13.2's, proven at the same version stamp. Each stage's added memory is a stated constant,
+given in the entries below. It also fixes `encode git --out` with a relative path, which 0.13.2 broke.
+Artifacts are unchanged, and the IR contract stays 0.4.0. Install with
+`cargo install --locked brygge`, or download a binary from the GitHub release.
+
+The detailed changes that made up 0.14.0 follow.
+
 ### Changed
 
 - **`verify` is faster, and so is every command that reads an artifact** (RFC 025 D-3): the artifact's frames
@@ -24,6 +38,13 @@ Every handoff adds its own entry in its own commit.
   of file contents are in flight, and each of the up to 8 readers keeps a 6 MiB cache of its own, however large
   the repository; the measured peak grew by 45 to 55 MiB on jq and eza, and by 124 MiB on fish-shell. Every
   result is unchanged.
+
+### Fixed
+
+- **`encode git --out` with a relative path failed** (0.13.2): `git` was given the repository's relative path
+  while already running inside it, so it looked in the wrong place, and `encode git` stopped with
+  `fatal: Invalid path …` and wrote nothing. An absolute `--out` worked, and no result was ever wrong. brygge now
+  gives `git` the absolute path.
 
 ## [0.13.2] — 2026-12-07
 

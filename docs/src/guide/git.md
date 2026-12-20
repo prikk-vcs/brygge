@@ -15,9 +15,10 @@ brygge keeps file content on disk while decoding, not in memory: a large reposit
 space of roughly its content's uncompressed size while decoding (the spill file, removed when brygge
 exits), plus the artifact, which is several times smaller. `--spill-dir <DIR>` chooses where; the
 default is `--out`'s own directory. A RAM-backed directory (`tmpfs`) moves the memory cost rather than
-removing it. The option never changes the artifact. Compressing the artifact uses up to 8 threads and
-about 100 MiB more memory than before (not growing with the repository), and makes decoding take about
-1.5× as long.
+removing it. The option never changes the artifact. Compressing the artifact uses up to 8 threads, with
+at most 96 MiB of frames in flight, however large the repository. Reading file contents uses up to 8
+threads too, with at most 48 MiB of contents in flight and a 6 MiB cache for each reader; on the
+measured repositories this added 45 to 124 MiB to the peak.
 
 **A ceiling on the size of one tree** (0.8.1): a repository where one commit's tree holds more than
 10,000,000 path entries is refused, exit 20. This is checked as each tree is walked, before an entry is

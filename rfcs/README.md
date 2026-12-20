@@ -48,7 +48,7 @@ is written by the architect and reviewed/approved per `GOVERNANCE.md`.
 
 ## State
 
-**brygge 0.13.2 is released (2026-12-07), the second patch on 0.13.0, Read what Git reads (2026-12-04). Artifacts are still IR contract `0.4.0`; brygge
+**brygge 0.14.0 is released (2026-12-20), The same bytes, sooner. Artifacts are still IR contract `0.4.0`; brygge
 still reads contracts `0.2.0` and `0.3.0`.** Since 0.1.0 (2026-09-24), all four
 sources on the gradient
 decode into the IR (contract `0.2.0`, RFC 011; its artifacts are now written as contract `0.4.0`, RFC
@@ -64,15 +64,13 @@ RFC 017 (Extensibility) is done: Parts A and B in 0.6.0, Part C in 0.7.0, as des
 real size and shape: the shared tree, the ceilings re-expressed, the layout options) is done in 0.9.0.
 RFC 021 (Git submodules, carried as pinned references; contract 0.4.0's identity rule) is done in
 0.10.0. RFC 022 (Long runs: a clean stop by a silent watchdog, and progress on a terminal) is done in
-0.11.0. RFC 023 (Git LFS pointers, named) is done in 0.12.0. RFC 024 (Read what Git reads) is done in 0.13.0. RFC 025 (The same bytes, sooner) is accepted for 0.14.0. Per the lifecycle policy, **the folder an RFC lives in is the source of truth for its state**. This
+0.11.0. RFC 023 (Git LFS pointers, named) is done in 0.12.0. RFC 024 (Read what Git reads) is done in 0.13.0. RFC 025 (The same bytes, sooner) is done in 0.14.0. Per the lifecycle policy, **the folder an RFC lives in is the source of truth for its state**. This
 table is the index the policy asks each project to keep, grouped by state as RFC 000 recommends. Update it
 in the same commit that moves an RFC between folders.
 
 ### Accepted
 
-| RFC | Scope | Handoff(s) |
-|---|---|---|
-| [025](accepted/025-the-same-bytes-sooner.md) | The same bytes, sooner (0.14.0): `decode hg` keeps the last revision it rebuilt, as Mercurial does; one bounded, ordered, parallel pattern (`brygge_ir::parallel`, `std` only) for reading artifacts, reading Git file contents and compressing; every output, refusal and first failure unchanged, byte for byte | `handoffs/025-the-same-bytes-sooner/` |
+None currently.
 
 ### Done
 
@@ -102,6 +100,7 @@ in the same commit that moves an RFC between folders.
 | [022](done/022-long-runs.md) | Long runs (0.11.0): progress on a terminal, and a clean stop (OP-02, OP-03), by a silent watchdog that removes what brygge made, with `std` only, no `unsafe` and no new dependency. Done in 0.11.0 | `handoffs/022-long-runs/` |
 | [023](done/023-git-lfs-pointers-named.md) | Git LFS pointers, named (0.12.0, "Nothing unsaid"): carried unchanged, and every report names them and says the files they name were not read, imported or verified; no contract, artifact or floor change. Done in 0.12.0 | `handoffs/023-git-lfs-pointers/` |
 | [024](done/024-read-what-git-reads.md) | Read what Git reads (0.13.0): Git's own repository format rule applied before reading; a format brygge does not read (reftable, refs or objects kept elsewhere, an unknown extension, a partial clone missing objects) refused by name, exit 20; no contract, artifact or floor change. Done in 0.13.0 | `handoffs/024-read-what-git-reads/` |
+| [025](done/025-the-same-bytes-sooner.md) | The same bytes, sooner (0.14.0): `decode hg` keeps the last revision it rebuilt, as Mercurial does; one bounded, ordered, parallel pattern (`brygge_ir::parallel`, `std` only) for reading artifacts, reading Git file contents and compressing; every output, refusal and first failure unchanged, byte for byte. Done in 0.14.0 | `handoffs/025-the-same-bytes-sooner/` |
 
 ### Proposed
 
