@@ -1434,7 +1434,7 @@ attempt, and tortoisehg-thg's second, both ran clean. Every reading, discarded a
 | tortoisehg-thg | 1st (discarded) | after 0.13.2 leg's last run | **18.33** | 23.32 | 20.46 |
 | tortoisehg-thg | 1st (discarded) | before 0.14.0 leg | 18.33 | 23.32 | 20.46 |
 | tortoisehg-thg | 1st (discarded) | after 0.14.0 leg's last run | **32.84** | 29.33 | 23.32 |
-| tortoisehg-thg | 2nd (clean) | before 0.13.2 leg | 6.32 | 13.10 | 15.45 |
+| tortoisehg-thg | 2nd (clean) | before 0.13.2 leg | 12.33 | 12.82 | 14.66 |
 | tortoisehg-thg | 2nd (clean) | after run 1 | 11.08 | 13.08 | 14.66 |
 | tortoisehg-thg | 2nd (clean) | after run 2 | 9.38 | 12.18 | 14.23 |
 | tortoisehg-thg | 2nd (clean) | after run 3 | 7.76 | 11.09 | 13.69 |
