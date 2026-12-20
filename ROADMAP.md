@@ -7,14 +7,15 @@ design ids (e.g. `PR-4`, `IX-06`, `HO-1`, `INV-2`) refer to the design set in
 model). The governing upstream is prikk **RFC 113** (the import contract; accepted, owner-ruled
 2026-09-13).
 
-> **Status (2026-12-20): brygge 0.14.0 is released, The same bytes, sooner** (RFC 025), after 0.13.2
-> (encode git writes what brygge decided, a patch on 0.13.1), 0.13.1 (The same memory for older
-> artifacts, a patch on 0.13.0), 0.13.0 (Read what Git reads, RFC 024), 0.12.0
-> (Nothing unsaid, RFC 023), 0.11.0 (Long runs, RFC 022), 0.10.0 (Git submodules, RFC 021), 0.9.0 (Subversion at real size and shape, RFC 020), 0.8.1 (a security
-> patch on 0.8.0, amplification bounds), 0.8.0 (Git as a target, RFC 019 and Amendment A), 0.7.1 (Rust
-> 1.100 and the AUR), 0.7.0 (Contract 0.3.0), 0.6.0 (Extensibility), 0.5.0 (Scale at real size), 0.4.0
-> (Hardening), 0.3.1 (Security), 0.3.0 (Source reach), 0.2.0 (Scale), 0.1.1 (Windows, and release
-> automation) and 0.1.0 (the first release).
+> **Status (2026-12-20): brygge 0.14.1 is released, Installs without a warning** (a patch on
+> 0.14.0), after 0.14.0 (The same bytes, sooner, RFC 025), 0.13.2 (encode git writes what brygge
+> decided, a patch on 0.13.1), 0.13.1 (The same memory for older artifacts, a patch on 0.13.0),
+> 0.13.0 (Read what Git reads, RFC 024), 0.12.0 (Nothing unsaid, RFC 023), 0.11.0 (Long runs, RFC
+> 022), 0.10.0 (Git submodules, RFC 021), 0.9.0 (Subversion at real size and shape, RFC 020), 0.8.1
+> (a security patch on 0.8.0, amplification bounds), 0.8.0 (Git as a target, RFC 019 and Amendment
+> A), 0.7.1 (Rust 1.100 and the AUR), 0.7.0 (Contract 0.3.0), 0.6.0 (Extensibility), 0.5.0 (Scale
+> at real size), 0.4.0 (Hardening), 0.3.1 (Security), 0.3.0 (Source reach), 0.2.0 (Scale), 0.1.1
+> (Windows, and release automation) and 0.1.0 (the first release).
 > All four sources (Git, hg, SVN, CVS) decode into the IR (contract 0.2.0, RFC 011); artifacts are
 > written as contract 0.4.0, and brygge still reads 0.2.0 and 0.3.0 (see `CHANGELOG.md`). `brygge encode
 > git` writes a new bare Git repository from an artifact, checked against it before it is handed over.
@@ -221,6 +222,7 @@ design (prikk RFC 113 §6).
 | **0.13.1** — patch (**released 2026-12-06**) | **The same memory for older artifacts** | `verify --against-source` on an artifact from an earlier brygge version keeps file content on disk; since 0.7.0 it held all of it in memory (tortoisehg-thg about 1.8 GB, fish-shell stopped at 8 GiB); `Edit::finish` states its memory cost | 0.13.0 released; the owner's authorization (2026-12-05) | the cross-version check within 5% of the same-version one on eza, tortoisehg-thg and fish-shell; the corpus byte-identical at the same stamp; the threat model v0.19 |
 | **0.13.2** — patch (**released 2026-12-07**) | **encode git writes what brygge decided** | `encode git` names its repository on every `git` call and writes SHA-1 with `files` refs itself, so Git 3.0's announced defaults (`safe.bareRepository=explicit`, reftable, SHA-256) cannot break it or change its result; `verify --against-target` names the repository the same way; a `HEAD` Git cannot read is reported as Git said | 0.13.1 released; the owner's authorization (2026-12-06) | a test under simulated Git 3.0 defaults on every push; a real Git 2.56.1 built with `WITH_BREAKING_CHANGES`, once; every result byte-identical at the same stamp; the threat model v0.20 |
 | **0.14.0** (**released 2026-12-20**) | **The same bytes, sooner** | RFC 025: `decode hg` keeps the last changelog and manifest revision it rebuilt, as Mercurial does; `verify`, `decode git`'s file reads and the artifact writer run on up to 8 threads through one ordered, bounded pattern (`brygge_ir::parallel`, `std` only); each stage's added memory a stated constant; no option, dependency or `unsafe`; fixes `encode git --out` with a relative path (broken in 0.13.2) | the owner's question on performance (2026-12-06); the measurement P0; RFC 025 accepted (2026-12-07) | each batch at least 10% faster on its target, or dropped (the writer: no slowdown); every result byte-identical with 1 and 8 threads, and to 0.13.2's at the same stamp; the threat model v0.21; `encode git` and `verify --against-target` with relative paths, tested on every platform |
+| **0.14.1** — patch (**released 2026-12-20**) | **Installs without a warning** | `Cargo.lock` names `serde`, `serde_core` and `serde_derive` 1.0.230; 1.0.229, yanked by its authors on 2026-12-08, made `cargo install --locked brygge` print three warnings; brygge never builds serde, so its binary is byte-identical apart from the version | 0.14.0 released; the owner's authorization (2026-12-20) | the same binary before and after the lock change; `cargo audit` shows only the nine `heapless` warnings; installing the published crate prints no `yanked` warning; the threat model re-verified |
 | **B0** | **Requirements to prikk** | Letter 001: an importer's requirements and questions (no code) | RFC 011 accepted | **Done 2026-09-23:** sent and answered (see Track B0) |
 | **B1** | **prikk encoder** | RFC 008, conforming to prikk's import foundations | prikk's foundations accepted (see Track B) | Per RFC 008 |
 | **1.0.0** | — | The owner's decision alone. Its criteria are to be restated when 1.0 is discussed (the former "prikk proposal encoder (B0)" criterion was withdrawn with B0) | — | — |

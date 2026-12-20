@@ -1477,6 +1477,15 @@ allowance:
 **slackmoji, 0.14.0 only, an unscored row:** artifact 646,080 B, decode 53 ms / 13,284 KiB peak, `verify`
 11 ms / 8,884 KiB peak.
 
+### The 0.14.1 cut (request 121)
+
+No decoder, `brygge-ir` reader, writer or content store, or decode path changed since 0.14.0
+(the only change is `Cargo.lock`, for crates brygge does not build), so the real corpus is not re-run and 0.14.0's
+row stands (`releasing.md`).
+
+The release build's SHA-256:
+`bd3de032929d0d0c40d8114812345661e01db2dbb2108e66730662863311483d`
+
 ## Where the time goes (0.14.0 P0, request 111)
 
 Machine: AMD Ryzen 9 9950X (16 cores, 32 threads), x86_64 Linux 7.3.7-2-cachyos, rustc (workspace

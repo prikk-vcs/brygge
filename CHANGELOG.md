@@ -8,6 +8,16 @@ Every handoff adds its own entry in its own commit.
 
 ## [Unreleased]
 
+## [0.14.1] — 2026-12-20
+
+**Installs without a warning.** `cargo install --locked brygge` printed three warnings that `serde`
+1.0.229 and its two companion crates are yanked: their authors withdrew that version on 2026-12-08, for how
+older Rust versions resolve it, not for security. brygge never builds serde, so no binary was affected. The
+lockfile now names 1.0.230, and nothing else changes. Artifacts are unchanged, and the IR contract stays
+0.4.0. Install with `cargo install --locked brygge`, or download a binary from the GitHub release.
+
+The detailed changes that made up 0.14.1 follow.
+
 ### Fixed
 
 - **`cargo install --locked brygge` warned that `serde`, `serde_core` and `serde_derive` 1.0.229 are yanked**
